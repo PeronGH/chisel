@@ -86,9 +86,13 @@ func (c *Client) connectionOnce(ctx context.Context) (connected bool, err error)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	//prepare dialer
+	subprotocols := []string{chshare.ProtocolVersion}
+	if c.yunshu != nil {
+		subprotocols = c.yunshu.subprotocols()
+	}
 	d := websocket.Dialer{
 		HandshakeTimeout: settings.EnvDuration("WS_TIMEOUT", 45*time.Second),
-		Subprotocols:     []string{chshare.ProtocolVersion},
+		Subprotocols:     subprotocols,
 		TLSClientConfig:  c.tlsConfig,
 		ReadBufferSize:   settings.EnvInt("WS_BUFF_SIZE", 0),
 		WriteBufferSize:  settings.EnvInt("WS_BUFF_SIZE", 0),
@@ -100,7 +104,7 @@ func (c *Client) connectionOnce(ctx context.Context) (connected bool, err error)
 			return false, err
 		}
 	}
-	wsConn, _, err := d.DialContext(ctx, c.server, c.config.Headers)
+	wsConn, _, err := d.DialContext(ctx, c.server, c.headers)
 	if err != nil {
 		return false, err
 	}
@@ -123,17 +127,25 @@ func (c *Client) connectionOnce(ctx context.Context) (connected bool, err error)
 	// send configuration
 	c.Debugf("Sending config")
 	t0 := time.Now()
-	_, configerr, err := sshConn.SendRequest(
-		"config",
-		true,
-		settings.EncodeConfig(c.computed),
-	)
-	if err != nil {
-		c.Infof("Config verification failed")
-		return false, err
-	}
-	if len(configerr) > 0 {
-		return false, errors.New(string(configerr))
+	if c.yunshu != nil {
+		if err := c.yunshu.handshake(sshConn); err != nil {
+			c.Infof("Config verification failed")
+			return false, err
+		}
+		sshConn = c.yunshu.wrapSSH(sshConn)
+	} else {
+		_, configerr, err := sshConn.SendRequest(
+			"config",
+			true,
+			settings.EncodeConfig(c.computed),
+		)
+		if err != nil {
+			c.Infof("Config verification failed")
+			return false, err
+		}
+		if len(configerr) > 0 {
+			return false, errors.New(string(configerr))
+		}
 	}
 	c.Infof("Connected (Latency %s)", time.Since(t0))
 	//connected, handover ssh connection for tunnel to use, and block

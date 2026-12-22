@@ -43,6 +43,7 @@ type Config struct {
 	Headers          http.Header                                                       `opts:"-"`
 	TLS              TLSConfig                                                         `opts:"mode=embedded"`
 	DialContext      func(ctx context.Context, network, addr string) (net.Conn, error) `opts:"-"`
+	Yunshu           *YunshuConfig                                                     `opts:"-"`
 	Verbose          bool                                                              `opts:"name=verbose,short=v" help:"Enable verbose logging"`
 }
 
@@ -60,6 +61,8 @@ type Client struct {
 	*cio.Logger
 	config    *Config
 	computed  settings.Config
+	headers   http.Header
+	yunshu    *yunshuDialect
 	sshConfig *ssh.ClientConfig
 	tlsConfig *tls.Config
 	proxyURL  *url.URL
@@ -72,11 +75,20 @@ type Client struct {
 
 // NewClient creates a new client instance
 func NewClient(c *Config) (*Client, error) {
-	//apply default scheme
-	if !strings.HasPrefix(c.Server, "http") {
-		c.Server = "http://" + c.Server
+	var yunshu *yunshuDialect
+	if c.Yunshu != nil {
+		var err error
+		yunshu, err = newYunshuDialect(c.Yunshu)
+		if err != nil {
+			return nil, err
+		}
 	}
-	u, err := url.Parse(c.Server)
+	//apply default scheme
+	server := c.Server
+	if !strings.HasPrefix(server, "http") && (yunshu == nil || !strings.HasPrefix(server, "ws")) {
+		server = "http://" + server
+	}
+	u, err := url.Parse(server)
 	if err != nil {
 		return nil, err
 	}
@@ -90,15 +102,24 @@ func NewClient(c *Config) (*Client, error) {
 			u.Host = u.Host + ":80"
 		}
 	}
+	if yunshu != nil && (u.Path == "" || u.Path == "/") {
+		u.Path = "/service"
+	}
 	hasReverse := false
 	hasSocks := false
 	hasStdio := false
+	headers := c.Headers
+	if yunshu != nil {
+		headers = yunshu.headers(c.Headers)
+	}
 	client := &Client{
 		Logger: cio.NewLogger("client"),
 		config: c,
 		computed: settings.Config{
 			Version: chshare.BuildVersion,
 		},
+		headers:   headers,
+		yunshu:    yunshu,
 		server:    u.String(),
 		tlsConfig: nil,
 	}
@@ -121,6 +142,8 @@ func NewClient(c *Config) (*Client, error) {
 		tc := &tls.Config{}
 		if c.TLS.ServerName != "" {
 			tc.ServerName = c.TLS.ServerName
+		} else if yunshu != nil {
+			tc.ServerName = yunshuDefaultSNI
 		}
 		//certificate verification config
 		if c.TLS.SkipVerify {
@@ -167,6 +190,11 @@ func NewClient(c *Config) (*Client, error) {
 			}
 			hasStdio = true
 		}
+		if yunshu != nil {
+			if err := yunshu.validateRemote(r); err != nil {
+				return nil, err
+			}
+		}
 		//confirm non-reverse tunnel is available
 		if !r.Reverse && !r.Stdio && !r.CanListen() {
 			return nil, fmt.Errorf("Client cannot listen on %s", r.String())
@@ -181,16 +209,28 @@ func NewClient(c *Config) (*Client, error) {
 		}
 	}
 	//ssh auth and config
-	user, pass := settings.ParseAuth(c.Auth)
-	if c.Auth != "" && user == "" {
-		return nil, fmt.Errorf("invalid auth string, expected <user>:<pass>")
-	}
-	client.sshConfig = &ssh.ClientConfig{
-		User:            user,
-		Auth:            []ssh.AuthMethod{ssh.Password(pass)},
-		ClientVersion:   "SSH-" + chshare.ProtocolVersion + "-client",
-		HostKeyCallback: client.verifyServer,
-		Timeout:         settings.EnvDuration("SSH_TIMEOUT", 30*time.Second),
+	if yunshu != nil {
+		if c.Auth != "" {
+			return nil, errors.New("yunshu mode uses YunshuConfig.Token, not Auth")
+		}
+		client.sshConfig = &ssh.ClientConfig{
+			Auth:            []ssh.AuthMethod{ssh.Password("")},
+			ClientVersion:   yunshu.clientVersion,
+			HostKeyCallback: client.verifyServer,
+			Timeout:         settings.EnvDuration("SSH_TIMEOUT", 30*time.Second),
+		}
+	} else {
+		user, pass := settings.ParseAuth(c.Auth)
+		if c.Auth != "" && user == "" {
+			return nil, fmt.Errorf("invalid auth string, expected <user>:<pass>")
+		}
+		client.sshConfig = &ssh.ClientConfig{
+			User:            user,
+			Auth:            []ssh.AuthMethod{ssh.Password(pass)},
+			ClientVersion:   "SSH-" + chshare.ProtocolVersion + "-client",
+			HostKeyCallback: client.verifyServer,
+			Timeout:         settings.EnvDuration("SSH_TIMEOUT", 30*time.Second),
+		}
 	}
 	//prepare client tunnel
 	client.tunnel = tunnel.New(tunnel.Config{
