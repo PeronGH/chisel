@@ -23,20 +23,14 @@ func NewRWCConn(rwc io.ReadWriteCloser) net.Conn {
 	return &c
 }
 
+//LocalAddr is a zero address, as go-socks5 replies with it
+//and so requires a *net.TCPAddr with a valid IP
 func (c *rwcConn) LocalAddr() net.Addr {
-	return c
+	return &net.TCPAddr{IP: net.IPv4zero}
 }
 
 func (c *rwcConn) RemoteAddr() net.Addr {
-	return c
-}
-
-func (c *rwcConn) Network() string {
-	return "tcp"
-}
-
-func (c *rwcConn) String() string {
-	return ""
+	return &net.TCPAddr{IP: net.IPv4zero}
 }
 
 func (c *rwcConn) SetDeadline(t time.Time) error {

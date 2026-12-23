@@ -356,6 +356,12 @@ func (c *Client) Ready(ctx context.Context) bool {
 	return c.tunnel.Ready(ctx)
 }
 
+// DialContext connects to a TCP address through the tunnel, without
+// binding a local listener. The client must be started.
+func (c *Client) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	return c.tunnel.DialContext(ctx, network, address)
+}
+
 // Wait blocks while the client is running.
 func (c *Client) Wait() error {
 	return c.eg.Wait()

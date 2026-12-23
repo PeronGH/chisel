@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"net"
 	"os"
 	"sync"
 	"time"
@@ -139,6 +140,48 @@ func (t *Tunnel) getSSH(ctx context.Context) ssh.Conn {
 //connection wait times out
 func (t *Tunnel) Ready(ctx context.Context) bool {
 	return t.getSSH(ctx) != nil
+}
+
+//DialContext connects to a TCP address from the remote end of the tunnel,
+//waiting for an active ssh connection if necessary
+func (t *Tunnel) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	if network != "tcp" {
+		return nil, net.UnknownNetworkError(network)
+	}
+	sshConn := t.getSSH(ctx)
+	if sshConn == nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return nil, errors.New("no remote connection")
+	}
+	//OpenChannel can't be cancelled, so an abandoned channel is closed once opened
+	type result struct {
+		conn net.Conn
+		err  error
+	}
+	results := make(chan result)
+	go func() {
+		ch, reqs, err := sshConn.OpenChannel("chisel", []byte(address))
+		r := result{err: err}
+		if err == nil {
+			go ssh.DiscardRequests(reqs)
+			r.conn = cnet.NewRWCConn(ch)
+		}
+		select {
+		case results <- r:
+		case <-ctx.Done():
+			if err == nil {
+				ch.Close()
+			}
+		}
+	}()
+	select {
+	case r := <-results:
+		return r.conn, r.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 func (t *Tunnel) activatingConnWait() <-chan struct{} {

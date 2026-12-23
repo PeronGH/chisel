@@ -3,18 +3,13 @@ package chclient
 import (
 	"bytes"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
-	"strconv"
 	"strings"
-	"sync"
 
-	"github.com/jpillora/chisel/share/cio"
 	"github.com/jpillora/chisel/share/settings"
 	"golang.org/x/crypto/ssh"
 )
@@ -146,8 +141,8 @@ func (y *yunshuDialect) subprotocols() []string {
 }
 
 func (y *yunshuDialect) validateRemote(r *settings.Remote) error {
-	if r.Reverse || r.UDPSocks || r.LocalProto != "tcp" || r.RemoteProto != "tcp" {
-		return fmt.Errorf("yunshu mode does not support remote %q (only direct TCP, stdio, and socks remotes are supported)", r.String())
+	if r.Reverse || r.Socks || r.LocalProto != "tcp" || r.RemoteProto != "tcp" {
+		return fmt.Errorf("yunshu mode does not support remote %q (only direct TCP and stdio remotes are supported)", r.String())
 	}
 	return nil
 }
@@ -190,11 +185,7 @@ func (c *yunshuSSHConn) OpenChannel(name string, data []byte) (ssh.Channel, <-ch
 	if name != "chisel" {
 		return c.Conn.OpenChannel(name, data)
 	}
-	target := string(data)
-	if target == "socks" {
-		return c.dialect.openSocksChannel(c.Conn), closedSSHRequests(), nil
-	}
-	return c.dialect.openTCPChannel(c.Conn, target)
+	return c.dialect.openTCPChannel(c.Conn, string(data))
 }
 
 func (y *yunshuDialect) openTCPChannel(sshConn ssh.Conn, address string) (ssh.Channel, <-chan *ssh.Request, error) {
@@ -205,151 +196,3 @@ func (y *yunshuDialect) openTCPChannel(sshConn ssh.Conn, address string) (ssh.Ch
 	extra := fmt.Sprintf("%s,tcp,%s,%s,%s", y.line, host, port, y.sourceB64)
 	return sshConn.OpenChannel("tunnel", []byte(extra))
 }
-
-func closedSSHRequests() <-chan *ssh.Request {
-	reqs := make(chan *ssh.Request)
-	close(reqs)
-	return reqs
-}
-
-// openSocksChannel terminates RFC 1928 no-auth TCP CONNECT locally and opens a
-// Yunshu "tunnel" channel per target so Chisel's "socks" remotes work without
-// modifying share/tunnel or resolving hostnames locally.
-func (y *yunshuDialect) openSocksChannel(sshConn ssh.Conn) ssh.Channel {
-	c2pR, c2pW := io.Pipe()
-	p2cR, p2cW := io.Pipe()
-	go y.serveSocksChannel(sshConn, c2pR, p2cW)
-	return &socksPipeChannel{r: p2cR, w: c2pW}
-}
-
-func (y *yunshuDialect) serveSocksChannel(sshConn ssh.Conn, r *io.PipeReader, w *io.PipeWriter) {
-	defer r.Close()
-	defer w.Close()
-
-	var greeting [2]byte
-	if _, err := io.ReadFull(r, greeting[:]); err != nil || greeting[0] != 5 || greeting[1] == 0 {
-		return
-	}
-	methods := make([]byte, greeting[1])
-	if _, err := io.ReadFull(r, methods); err != nil {
-		return
-	}
-	if bytes.IndexByte(methods, 0) < 0 {
-		_, _ = w.Write([]byte{5, 0xff})
-		return
-	}
-	if _, err := w.Write([]byte{5, 0}); err != nil {
-		return
-	}
-
-	var req [4]byte
-	if _, err := io.ReadFull(r, req[:]); err != nil || req[0] != 5 || req[2] != 0 {
-		return
-	}
-	if req[1] != 1 {
-		_, _ = w.Write([]byte{5, 7, 0, 1, 0, 0, 0, 0, 0, 0})
-		return
-	}
-	host, err := readSocks5Host(r, req[3])
-	if err != nil {
-		code := byte(1)
-		if errors.Is(err, errUnsupportedSocksAddr) {
-			code = 8
-		}
-		_, _ = w.Write([]byte{5, code, 0, 1, 0, 0, 0, 0, 0, 0})
-		return
-	}
-	var portBuf [2]byte
-	if _, err := io.ReadFull(r, portBuf[:]); err != nil {
-		return
-	}
-	target := net.JoinHostPort(host, strconv.Itoa(int(binary.BigEndian.Uint16(portBuf[:]))))
-	dst, dstReqs, err := y.openTCPChannel(sshConn, target)
-	if err != nil {
-		code := byte(1)
-		var openErr *ssh.OpenChannelError
-		if errors.As(err, &openErr) && openErr.Reason == ssh.Prohibited {
-			code = 2
-		}
-		_, _ = w.Write([]byte{5, code, 0, 1, 0, 0, 0, 0, 0, 0})
-		return
-	}
-	defer dst.Close()
-	go ssh.DiscardRequests(dstReqs)
-
-	if _, err := w.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0}); err != nil {
-		return
-	}
-	cio.Pipe(&pipeEndpoint{r: r, w: w}, dst)
-}
-
-var errUnsupportedSocksAddr = errors.New("unsupported SOCKS5 address type")
-
-func readSocks5Host(r io.Reader, atyp byte) (string, error) {
-	switch atyp {
-	case 1:
-		var ip [4]byte
-		if _, err := io.ReadFull(r, ip[:]); err != nil {
-			return "", err
-		}
-		return net.IP(ip[:]).String(), nil
-	case 3:
-		var length [1]byte
-		if _, err := io.ReadFull(r, length[:]); err != nil {
-			return "", err
-		}
-		if length[0] == 0 {
-			return "", errors.New("empty SOCKS5 hostname")
-		}
-		name := make([]byte, length[0])
-		if _, err := io.ReadFull(r, name); err != nil {
-			return "", err
-		}
-		return string(name), nil
-	case 4:
-		var ip [16]byte
-		if _, err := io.ReadFull(r, ip[:]); err != nil {
-			return "", err
-		}
-		return net.IP(ip[:]).String(), nil
-	default:
-		return "", errUnsupportedSocksAddr
-	}
-}
-
-type pipeEndpoint struct {
-	r *io.PipeReader
-	w *io.PipeWriter
-}
-
-func (p *pipeEndpoint) Read(b []byte) (int, error)  { return p.r.Read(b) }
-func (p *pipeEndpoint) Write(b []byte) (int, error) { return p.w.Write(b) }
-func (p *pipeEndpoint) CloseWrite() error           { return p.w.Close() }
-func (p *pipeEndpoint) Close() error {
-	_ = p.w.Close()
-	return p.r.Close()
-}
-
-type socksPipeChannel struct {
-	r    *io.PipeReader
-	w    *io.PipeWriter
-	once sync.Once
-}
-
-func (c *socksPipeChannel) Read(b []byte) (int, error)                     { return c.r.Read(b) }
-func (c *socksPipeChannel) Write(b []byte) (int, error)                    { return c.w.Write(b) }
-func (c *socksPipeChannel) CloseWrite() error                              { return c.w.Close() }
-func (c *socksPipeChannel) SendRequest(string, bool, []byte) (bool, error) { return false, nil }
-func (c *socksPipeChannel) Stderr() io.ReadWriter                          { return discardRW{} }
-func (c *socksPipeChannel) Close() error {
-	c.once.Do(func() {
-		_ = c.w.Close()
-		_ = c.r.Close()
-	})
-	return nil
-}
-
-type discardRW struct{}
-
-func (discardRW) Read([]byte) (int, error)    { return 0, io.EOF }
-func (discardRW) Write(p []byte) (int, error) { return len(p), nil }

@@ -1,12 +1,11 @@
 package chclient
 
 import (
-	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -74,6 +73,14 @@ func TestYunshuConfigValidation(t *testing.T) {
 			},
 		},
 		{
+			name: "rejects socks remote",
+			cfg: Config{
+				Server:  "https://example.invalid:2115",
+				Remotes: []string{"127.0.0.1:1080:socks"},
+				Yunshu:  &YunshuConfig{Token: "tok"},
+			},
+		},
+		{
 			name: "rejects udpsocks remote",
 			cfg: Config{
 				Server:  "https://example.invalid:2115",
@@ -104,7 +111,7 @@ func TestYunshuDefaultsDoNotMutateCaller(t *testing.T) {
 	cfg := Config{
 		Server:  "https://pop.example:2117",
 		Headers: callerHeaders,
-		Remotes: []string{freeTCPAddr(t) + ":app.internal:443", freeTCPAddr(t) + ":socks"},
+		Remotes: []string{freeTCPAddr(t) + ":app.internal:443"},
 		Yunshu:  &YunshuConfig{Token: "jwt-token", Line: "pa"},
 	}
 	c, err := NewClient(&cfg)
@@ -280,10 +287,9 @@ func freeTCPAddr(t *testing.T) string {
 	return addr
 }
 
-func TestYunshuForwardingAndSocks(t *testing.T) {
+func TestYunshuForwardingAndDial(t *testing.T) {
 	srv, fp, cap := startFakeYunshuPOP(t, false)
 	tcpAddr := freeTCPAddr(t)
-	socksAddr := freeTCPAddr(t)
 
 	c, err := NewClient(&Config{
 		Server:           srv.URL,
@@ -292,10 +298,7 @@ func TestYunshuForwardingAndSocks(t *testing.T) {
 		MaxRetryCount:    0,
 		MinRetryInterval: 50 * time.Millisecond,
 		TLS:              TLSConfig{SkipVerify: true},
-		Remotes: []string{
-			tcpAddr + ":app.internal:443",
-			socksAddr + ":socks",
-		},
+		Remotes:          []string{tcpAddr + ":app.internal:443"},
 		Yunshu: &YunshuConfig{
 			Token:    "test-jwt-value",
 			Line:     "pa",
@@ -335,26 +338,24 @@ func TestYunshuForwardingAndSocks(t *testing.T) {
 		t.Fatalf("tcp remote: got %q, want %q", string(got), wantTCP)
 	}
 
-	// Verify local SOCKS5 CONNECT with domain name (no local DNS).
-	gotSocks, code := socks5Connect(t, socksAddr, 3, "service.corp.test", 8443, "hello-socks")
-	if code != 0 {
-		t.Fatalf("socks5 domain connect failed with code %d", code)
+	// Verify dialing without a local listener or local DNS, including half-close.
+	dialed, err := c.DialContext(ctx, "tcp", "service.corp.test:8443")
+	if err != nil {
+		t.Fatalf("dial: %v", err)
 	}
-	wantSocks := "echo[pa,tcp,service.corp.test,8443,bWljcm9zb2Nrcw==]:hello-socks"
-	if gotSocks != wantSocks {
-		t.Fatalf("socks5 domain: got %q, want %q", gotSocks, wantSocks)
+	defer dialed.Close()
+	_, _ = dialed.Write([]byte("hello-dial"))
+	_ = dialed.(interface{ CloseWrite() error }).CloseWrite()
+	got, err = io.ReadAll(dialed)
+	if err != nil {
+		t.Fatalf("read dialed: %v", err)
 	}
-
-	// Verify SOCKS5 IPv4 and policy rejection mapping.
-	gotIPv4, code := socks5Connect(t, socksAddr, 1, "10.0.0.5", 80, "hi")
-	if code != 0 {
-		t.Fatalf("socks5 ipv4 connect failed with code %d", code)
+	if want := "echo[pa,tcp,service.corp.test,8443,bWljcm9zb2Nrcw==]:hello-dial"; string(got) != want {
+		t.Fatalf("dial: got %q, want %q", got, want)
 	}
-	if want := "echo[pa,tcp,10.0.0.5,80,bWljcm9zb2Nrcw==]:hi"; gotIPv4 != want {
-		t.Fatalf("socks5 ipv4: got %q, want %q", gotIPv4, want)
-	}
-	if _, code := socks5Connect(t, socksAddr, 3, "blocked.example", 443, ""); code != 2 {
-		t.Fatalf("blocked socks5 connect: got code %d, want 2 (rules denied)", code)
+	var openErr *ssh.OpenChannelError
+	if _, err := c.DialContext(ctx, "tcp", "blocked.example:443"); !errors.As(err, &openErr) || openErr.Reason != ssh.Prohibited {
+		t.Fatalf("blocked dial: got %v, want prohibited", err)
 	}
 
 	cap.mu.Lock()
@@ -397,58 +398,4 @@ func TestYunshuUserAttrRejected(t *testing.T) {
 	if err := c.Wait(); err == nil {
 		t.Fatal("expected error when user_attr is rejected")
 	}
-}
-
-func socks5Connect(t *testing.T, proxyAddr string, atyp byte, host string, port uint16, payload string) (string, byte) {
-	t.Helper()
-	conn, err := net.DialTimeout("tcp", proxyAddr, 2*time.Second)
-	if err != nil {
-		t.Fatalf("dial socks5: %v", err)
-	}
-	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
-
-	if _, err := conn.Write([]byte{5, 1, 0}); err != nil {
-		t.Fatal(err)
-	}
-	var methodResp [2]byte
-	if _, err := io.ReadFull(conn, methodResp[:]); err != nil {
-		t.Fatal(err)
-	}
-	if methodResp != [2]byte{5, 0} {
-		t.Fatalf("unexpected method reply: %v", methodResp)
-	}
-
-	var req bytes.Buffer
-	req.Write([]byte{5, 1, 0, atyp})
-	switch atyp {
-	case 1:
-		req.Write(net.ParseIP(host).To4())
-	case 3:
-		req.WriteByte(byte(len(host)))
-		req.WriteString(host)
-	case 4:
-		req.Write(net.ParseIP(host).To16())
-	}
-	_ = binary.Write(&req, binary.BigEndian, port)
-	if _, err := conn.Write(req.Bytes()); err != nil {
-		t.Fatal(err)
-	}
-
-	var reply [10]byte
-	if _, err := io.ReadFull(conn, reply[:]); err != nil {
-		t.Fatal(err)
-	}
-	if reply[1] != 0 {
-		return "", reply[1]
-	}
-	if _, err := conn.Write([]byte(payload)); err != nil {
-		t.Fatal(err)
-	}
-	_ = conn.(*net.TCPConn).CloseWrite()
-	out, err := io.ReadAll(conn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(out), 0
 }
