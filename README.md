@@ -515,7 +515,7 @@ Less common knobs are environment variables, all read with a `CHISEL_` prefix (e
 | `PING_TIMEOUT`  | both        | keepalive interval | keepalive ping reply timeout (no pings if `--keepalive 0`) |
 | `DIAL_TIMEOUT`  | both        | `30s`              | tcp target dial, SOCKS handshake, and SOCKS UDP DNS timeout |
 | `WS_READ_LIMIT` | both        | `524288`           | max inbound websocket message bytes (0 = no limit; negative = default) |
-| `WS_BUFF_SIZE`  | both        | go default         | websocket read/write buffer sizes                  |
+| `WS_BUFF_SIZE`  | both        | client `65536`, server go default | websocket read/write buffer sizes                  |
 | `UDP_MAX_SIZE`  | both        | `9012`             | max udp packet bytes (includes the SOCKS UDP header) |
 | `UDP_DEADLINE`  | both        | `15s`              | udp flow read deadline and return-peer expiry; SOCKS UDP destination idle timeout |
 | `UDP_MAX_CONNS` | both        | `100`              | max udp flows or return peers; SOCKS UDP associations per listener and destinations per association |

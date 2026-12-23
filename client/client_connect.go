@@ -90,12 +90,14 @@ func (c *Client) connectionOnce(ctx context.Context) (connected bool, err error)
 	if c.yunshu != nil {
 		subprotocols = c.yunshu.subprotocols()
 	}
+	//gorilla splits client messages into buffer-sized frames, so fit a whole ssh packet
+	buffSize := settings.EnvInt("WS_BUFF_SIZE", 64*1024)
 	d := websocket.Dialer{
 		HandshakeTimeout: settings.EnvDuration("WS_TIMEOUT", 45*time.Second),
 		Subprotocols:     subprotocols,
 		TLSClientConfig:  c.tlsConfig,
-		ReadBufferSize:   settings.EnvInt("WS_BUFF_SIZE", 0),
-		WriteBufferSize:  settings.EnvInt("WS_BUFF_SIZE", 0),
+		ReadBufferSize:   buffSize,
+		WriteBufferSize:  buffSize,
 		NetDialContext:   c.config.DialContext,
 	}
 	//optional proxy
