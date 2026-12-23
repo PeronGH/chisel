@@ -43,6 +43,7 @@ type Config struct {
 	Headers          http.Header                                                       `opts:"-"`
 	TLS              TLSConfig                                                         `opts:"mode=embedded"`
 	DialContext      func(ctx context.Context, network, addr string) (net.Conn, error) `opts:"-"`
+	DialTLSContext   func(ctx context.Context, network, addr string) (net.Conn, error) `opts:"-"`
 	Yunshu           *YunshuConfig                                                     `opts:"-"`
 	Verbose          bool                                                              `opts:"name=verbose,short=v" help:"Enable verbose logging"`
 }

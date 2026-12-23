@@ -93,12 +93,13 @@ func (c *Client) connectionOnce(ctx context.Context) (connected bool, err error)
 	//gorilla splits client messages into buffer-sized frames, so fit a whole ssh packet
 	buffSize := settings.EnvInt("WS_BUFF_SIZE", 64*1024)
 	d := websocket.Dialer{
-		HandshakeTimeout: settings.EnvDuration("WS_TIMEOUT", 45*time.Second),
-		Subprotocols:     subprotocols,
-		TLSClientConfig:  c.tlsConfig,
-		ReadBufferSize:   buffSize,
-		WriteBufferSize:  buffSize,
-		NetDialContext:   c.config.DialContext,
+		HandshakeTimeout:  settings.EnvDuration("WS_TIMEOUT", 45*time.Second),
+		Subprotocols:      subprotocols,
+		TLSClientConfig:   c.tlsConfig,
+		ReadBufferSize:    buffSize,
+		WriteBufferSize:   buffSize,
+		NetDialContext:    c.config.DialContext,
+		NetDialTLSContext: c.config.DialTLSContext,
 	}
 	//optional proxy
 	if p := c.proxyURL; p != nil {
