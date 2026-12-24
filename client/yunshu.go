@@ -103,6 +103,9 @@ func newYunshuDialect(c *YunshuConfig) (*yunshuDialect, error) {
 	if strings.ContainsAny(line, ", \t\r\n") {
 		return nil, fmt.Errorf("invalid yunshu line %q", line)
 	}
+	if line == "an" {
+		line = "pa" // as libtunnel.so does for the anonymous slot
+	}
 	protocolVersion := c.ProtocolVersion
 	if protocolVersion == "" {
 		protocolVersion = yunshuDefaultProtocol
@@ -131,7 +134,7 @@ func newYunshuDialect(c *YunshuConfig) (*yunshuDialect, error) {
 	} else if !json.Valid(extraInfo) {
 		return nil, errors.New("invalid yunshu extra_info JSON")
 	}
-	y := &yunshuDialect{
+	return &yunshuDialect{
 		token:           token,
 		line:            line,
 		protocolVersion: protocolVersion,
@@ -140,11 +143,9 @@ func newYunshuDialect(c *YunshuConfig) (*yunshuDialect, error) {
 		userAttr:        append([]byte(nil), userAttr...),
 		extraInfo:       append([]byte(nil), extraInfo...),
 		sourceB64:       base64.StdEncoding.EncodeToString([]byte(source)),
-	}
-	wire := y.wireLine()
-	y.udpMux = newYunshuMux(fmt.Sprintf("%s,udp,0.0.0.0,0,%s", wire, yunshuUDPSourceB64), true)
-	y.icmpMux = newYunshuMux(fmt.Sprintf("%s,icmpv4,0.0.0.0,0,%s", wire, yunshuICMPSourceB64), false)
-	return y, nil
+		udpMux:          newYunshuMux(fmt.Sprintf("%s,udp,0.0.0.0,0,%s", line, yunshuUDPSourceB64)),
+		icmpMux:         newYunshuMux(fmt.Sprintf("%s,icmpv4,0.0.0.0,0,%s", line, yunshuICMPSourceB64)),
+	}, nil
 }
 
 func (y *yunshuDialect) headers(base http.Header) http.Header {
@@ -203,17 +204,8 @@ func (y *yunshuDialect) handshake(sshConn ssh.Conn) error {
 	return nil
 }
 
-// wireLine returns the tunnel slot sent on the wire; libtunnel.so rewrites the
-// anonymous "an" slot to "pa" across TCP and datagram framing.
-func (y *yunshuDialect) wireLine() string {
-	if y.line == "an" {
-		return "pa"
-	}
-	return y.line
-}
-
 func (y *yunshuDialect) udpPacketDst(host, port string) string {
-	return fmt.Sprintf("%s,udp,%s,%s,%s", y.wireLine(), host, port, yunshuUDPSourceB64)
+	return fmt.Sprintf("%s,udp,%s,%s,%s", y.line, host, port, yunshuUDPSourceB64)
 }
 
 // bindSSH sets the connection carrying datagrams, or nil while disconnected.
@@ -254,7 +246,7 @@ func (y *yunshuDialect) openTCPChannel(sshConn ssh.Conn, address string) (ssh.Ch
 	if err != nil {
 		return nil, nil, err
 	}
-	extra := fmt.Sprintf("%s,tcp,%s,%s,%s", y.wireLine(), host, port, y.sourceB64)
+	extra := fmt.Sprintf("%s,tcp,%s,%s,%s", y.line, host, port, y.sourceB64)
 	return sshConn.OpenChannel("tunnel", []byte(extra))
 }
 
@@ -293,7 +285,7 @@ func (y *yunshuDialect) dialDatagram(network, address string) (net.Conn, error) 
 		}
 		mux = y.icmpMux
 		pktType = "icmpv4"
-		dst = fmt.Sprintf("%s,icmpv4,%s,,%s", y.wireLine(), host, yunshuICMPSourceB64)
+		dst = fmt.Sprintf("%s,icmpv4,%s,,%s", y.line, host, yunshuICMPSourceB64)
 	default:
 		return nil, net.UnknownNetworkError(network)
 	}
@@ -305,11 +297,6 @@ func (y *yunshuDialect) dialDatagram(network, address string) (net.Conn, error) 
 		return nil, err
 	}
 	return mux.newFlow(network, pktType, dst, address), nil
-}
-
-type yunshuDatagram struct {
-	addr    net.Addr
-	payload []byte
 }
 
 // parseYunshuUDPDst parses reply pkt.Dst ("<slot>,udp,<host>,<port>,dWRw") into
@@ -332,7 +319,6 @@ func parseYunshuUDPDst(dst string) (net.Addr, bool) {
 // yunshuMux multiplexes datagram flows over one long-lived Yunshu SSH channel.
 type yunshuMux struct {
 	openExtra string
-	parseDst  bool
 
 	mu      sync.Mutex
 	sshConn ssh.Conn
@@ -344,10 +330,9 @@ type yunshuMux struct {
 	flows   map[string]*yunshuDatagramConn
 }
 
-func newYunshuMux(openExtra string, parseDst bool) *yunshuMux {
+func newYunshuMux(openExtra string) *yunshuMux {
 	return &yunshuMux{
 		openExtra: openExtra,
-		parseDst:  parseDst,
 		flows:     make(map[string]*yunshuDatagramConn),
 	}
 }
@@ -373,14 +358,6 @@ func (m *yunshuMux) readLoop(ch ssh.Channel) {
 		if err := dec.Decode(&pkt); err != nil {
 			return
 		}
-		var remoteAddr net.Addr
-		if m.parseDst {
-			var ok bool
-			remoteAddr, ok = parseYunshuUDPDst(pkt.Dst)
-			if !ok {
-				continue
-			}
-		}
 		m.flowsMu.RLock()
 		flow := m.flows[pkt.Src]
 		m.flowsMu.RUnlock()
@@ -388,7 +365,7 @@ func (m *yunshuMux) readLoop(ch ssh.Channel) {
 			continue
 		}
 		select {
-		case flow.recv <- yunshuDatagram{addr: remoteAddr, payload: pkt.Payload}:
+		case flow.recv <- pkt:
 		default:
 		}
 	}
@@ -429,35 +406,28 @@ func (m *yunshuMux) send(pkt yunshuPacket) error {
 }
 
 func (m *yunshuMux) newFlow(network, pktType, dst, remote string) *yunshuDatagramConn {
+	// Encode the flow ID as a valid 127.x.y.z:port (z in 1..254) so POPs that
+	// parse Src as a UDPAddr accept it.
+	id := m.nextID.Add(1) - 1
+	ipNum := id / 55535
+	local := &net.UDPAddr{
+		IP:   net.IPv4(127, byte(ipNum/(254*256)), byte(ipNum/254), byte(1+ipNum%254)),
+		Port: 10000 + int(id%55535),
+	}
 	c := &yunshuDatagramConn{
 		mux:            m,
 		network:        network,
 		pktType:        pktType,
+		localUDP:       local,
+		src:            local.String(),
 		dst:            dst,
 		remote:         remote,
-		recv:           make(chan yunshuDatagram, yunshuFlowQueueSize),
+		recv:           make(chan yunshuPacket, yunshuFlowQueueSize),
 		closed:         make(chan struct{}),
 		readDeadlineCh: make(chan struct{}),
 	}
 	m.flowsMu.Lock()
-	for {
-		id := m.nextID.Add(1) - 1
-		// Encode the flow ID as a valid 127.x.y.z:port (z in 1..254) so POPs
-		// that parse Src as a UDPAddr accept it.
-		port := 10000 + int(id%55535)
-		ipNum := id / 55535
-		d := byte(1 + ipNum%254)
-		cOctet := byte((ipNum / 254) % 256)
-		bOctet := byte((ipNum / (254 * 256)) % 256)
-		addr := &net.UDPAddr{IP: net.IPv4(127, bOctet, cOctet, d), Port: port}
-		src := addr.String()
-		if _, exists := m.flows[src]; !exists {
-			c.localUDP = addr
-			c.src = src
-			m.flows[src] = c
-			break
-		}
-	}
+	m.flows[c.src] = c
 	m.flowsMu.Unlock()
 	return c
 }
@@ -471,7 +441,7 @@ type yunshuDatagramConn struct {
 	dst      string
 	remote   string
 
-	recv      chan yunshuDatagram
+	recv      chan yunshuPacket
 	closed    chan struct{}
 	closeOnce sync.Once
 
@@ -481,11 +451,12 @@ type yunshuDatagramConn struct {
 }
 
 func (c *yunshuDatagramConn) Read(b []byte) (int, error) {
-	n, _, err := c.ReadFrom(b)
+	n, _, err := c.readDst(b)
 	return n, err
 }
 
-func (c *yunshuDatagramConn) ReadFrom(b []byte) (int, net.Addr, error) {
+// readDst reads a datagram and the Dst it was labelled with.
+func (c *yunshuDatagramConn) readDst(b []byte) (n int, dst string, err error) {
 	for {
 		c.mu.Lock()
 		dl := c.readDeadline
@@ -497,29 +468,29 @@ func (c *yunshuDatagramConn) ReadFrom(b []byte) (int, net.Addr, error) {
 		if !dl.IsZero() {
 			rem := time.Until(dl)
 			if rem <= 0 {
-				return 0, nil, os.ErrDeadlineExceeded
+				return 0, "", os.ErrDeadlineExceeded
 			}
 			timer = time.NewTimer(rem)
 			timerC = timer.C
 		}
 
 		select {
-		case dg := <-c.recv:
+		case pkt := <-c.recv:
 			if timer != nil {
 				timer.Stop()
 			}
-			return copy(b, dg.payload), dg.addr, nil
+			return copy(b, pkt.Payload), pkt.Dst, nil
 		case <-c.closed:
 			if timer != nil {
 				timer.Stop()
 			}
-			return 0, nil, net.ErrClosed
+			return 0, "", net.ErrClosed
 		case <-dlCh:
 			if timer != nil {
 				timer.Stop()
 			}
 		case <-timerC:
-			return 0, nil, os.ErrDeadlineExceeded
+			return 0, "", os.ErrDeadlineExceeded
 		}
 	}
 }
@@ -596,7 +567,15 @@ type yunshuPacketConn struct {
 }
 
 func (pc *yunshuPacketConn) ReadFrom(b []byte) (int, net.Addr, error) {
-	return pc.conn.ReadFrom(b)
+	for {
+		n, dst, err := pc.conn.readDst(b)
+		if err != nil {
+			return 0, nil, err
+		}
+		if addr, ok := parseYunshuUDPDst(dst); ok {
+			return n, addr, nil
+		}
+	}
 }
 
 func (pc *yunshuPacketConn) WriteTo(b []byte, addr net.Addr) (int, error) {
