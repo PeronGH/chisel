@@ -135,6 +135,8 @@ func (c *Client) connectionOnce(ctx context.Context) (connected bool, err error)
 			c.Infof("Config verification failed")
 			return false, err
 		}
+		c.yunshu.bindSSH(sshConn)
+		defer c.yunshu.unbindSSH(sshConn)
 		sshConn = c.yunshu.wrapSSH(sshConn)
 	} else {
 		_, configerr, err := sshConn.SendRequest(

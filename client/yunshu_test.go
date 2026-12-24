@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/gob"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -266,6 +268,24 @@ func startFakeYunshuPOP(t *testing.T, rejectUserAttr bool) (srv *httptest.Server
 			go ssh.DiscardRequests(chReqs)
 			go func(ch ssh.Channel, extra string) {
 				defer ch.Close()
+				if strings.Contains(extra, ",udp,0.0.0.0,0,") || strings.Contains(extra, ",icmpv4,0.0.0.0,0,") {
+					dec := gob.NewDecoder(ch)
+					enc := gob.NewEncoder(ch)
+					for {
+						var pkt yunshuPacket
+						if err := dec.Decode(&pkt); err != nil {
+							return
+						}
+						reply := yunshuPacket{
+							Src:     pkt.Src,
+							Dst:     pkt.Dst,
+							Payload: fmt.Appendf(nil, "pkt[%s|%s]:%s", pkt.PktType, pkt.Dst, pkt.Payload),
+						}
+						if err := enc.Encode(reply); err != nil {
+							return
+						}
+					}
+				}
 				body, _ := io.ReadAll(ch)
 				_, _ = fmt.Fprintf(ch, "echo[%s]:%s", extra, string(body))
 				_ = ch.CloseWrite()
@@ -358,8 +378,83 @@ func TestYunshuForwardingAndDial(t *testing.T) {
 		t.Fatalf("blocked dial: got %v, want prohibited", err)
 	}
 
+	// Verify multiplexed UDP datagram dialing over a single tunnel channel.
+	udp1, err := c.DialContext(ctx, "udp", "dns.google:53")
+	if err != nil {
+		t.Fatalf("dial udp1: %v", err)
+	}
+	defer udp1.Close()
+	udp2, err := c.DialContext(ctx, "udp", "1.1.1.1:53")
+	if err != nil {
+		t.Fatalf("dial udp2: %v", err)
+	}
+	defer udp2.Close()
+
+	if _, err := udp1.Write([]byte("q1")); err != nil {
+		t.Fatalf("write udp1: %v", err)
+	}
+	if _, err := udp2.Write([]byte("q2")); err != nil {
+		t.Fatalf("write udp2: %v", err)
+	}
+	buf := make([]byte, 256)
+	n, err := udp1.Read(buf)
+	if err != nil {
+		t.Fatalf("read udp1: %v", err)
+	}
+	if want := "pkt[|pa,udp,dns.google,53,dWRw]:q1"; string(buf[:n]) != want {
+		t.Fatalf("udp1: got %q, want %q", buf[:n], want)
+	}
+	n, err = udp2.Read(buf)
+	if err != nil {
+		t.Fatalf("read udp2: %v", err)
+	}
+	if want := "pkt[|pa,udp,1.1.1.1,53,dWRw]:q2"; string(buf[:n]) != want {
+		t.Fatalf("udp2: got %q, want %q", buf[:n], want)
+	}
+
+	// Verify read deadline works on datagram conns.
+	_ = udp1.SetReadDeadline(time.Now().Add(20 * time.Millisecond))
+	if _, err := udp1.Read(buf); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("udp1 deadline: got %v, want deadline exceeded", err)
+	}
+
+	// Verify ICMPv4 datagram dialing sets PktType="icmpv4" and empty port.
+	icmpConn, err := c.DialContext(ctx, "icmp4", "8.8.8.8")
+	if err != nil {
+		t.Fatalf("dial icmp4: %v", err)
+	}
+	defer icmpConn.Close()
+	if _, err := icmpConn.Write([]byte("echo-req")); err != nil {
+		t.Fatalf("write icmp4: %v", err)
+	}
+	n, err = icmpConn.Read(buf)
+	if err != nil {
+		t.Fatalf("read icmp4: %v", err)
+	}
+	if want := "pkt[icmpv4|pa,icmpv4,8.8.8.8,,aWNtcA==]:echo-req"; string(buf[:n]) != want {
+		t.Fatalf("icmp4: got %q, want %q", buf[:n], want)
+	}
+
+	// Verify unsupported network is rejected.
+	if _, err := c.DialContext(ctx, "sctp", "example.com:80"); err == nil {
+		t.Fatal("expected error for unsupported network")
+	}
+
 	cap.mu.Lock()
 	defer cap.mu.Unlock()
+	udpOpens := 0
+	icmpOpens := 0
+	for _, ch := range cap.channels {
+		switch ch {
+		case "tunnel:pa,udp,0.0.0.0,0,dWRw":
+			udpOpens++
+		case "tunnel:pa,icmpv4,0.0.0.0,0,aWNtcA==":
+			icmpOpens++
+		}
+	}
+	if udpOpens != 1 || icmpOpens != 1 {
+		t.Fatalf("expected 1 udp and 1 icmpv4 channel, got udp=%d icmp=%d (%v)", udpOpens, icmpOpens, cap.channels)
+	}
 	if cap.path != "/service" || cap.cookie != "__Host-brizoo-token=test-jwt-value" || cap.deviceType != "linux" || cap.subprotocol != "sec_tunnel" || cap.sni != "sp.eagleyun.cn" {
 		t.Fatalf("unexpected HTTP/TLS capture: %+v", cap)
 	}
