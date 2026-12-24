@@ -368,6 +368,19 @@ func (c *Client) DialContext(ctx context.Context, network, address string) (net.
 	return c.tunnel.DialContext(ctx, network, address)
 }
 
+// ListenPacket opens an unconnected UDP PacketConn over the shared Yunshu UDP
+// channel without binding a local UDP socket. Like datagram DialContext calls,
+// it does not wait for a connection and drops writes without one.
+func (c *Client) ListenPacket(ctx context.Context) (net.PacketConn, error) {
+	if c.yunshu == nil {
+		return nil, net.UnknownNetworkError("udp")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return c.yunshu.listenPacket()
+}
+
 // Wait blocks while the client is running.
 func (c *Client) Wait() error {
 	return c.eg.Wait()
