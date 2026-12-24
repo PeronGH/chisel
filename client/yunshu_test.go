@@ -98,6 +98,14 @@ func TestYunshuConfigValidation(t *testing.T) {
 				Yunshu:  &YunshuConfig{Token: "tok"},
 			},
 		},
+		{
+			name: "rejects remote host with comma",
+			cfg: Config{
+				Server:  "https://example.invalid:2115",
+				Remotes: []string{"127.0.0.1:8080:bad,host:80"},
+				Yunshu:  &YunshuConfig{Token: "tok"},
+			},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -152,6 +160,9 @@ type fakeYunshuCapture struct {
 	extraInfo     string
 	extraWantResp bool
 	channels      []string
+	udpChannels   int
+	sshConns      int
+	closeSSH      chan struct{}
 }
 
 func startFakeYunshuPOP(t *testing.T, rejectUserAttr bool) (srv *httptest.Server, fingerprint string, cap *fakeYunshuCapture) {
@@ -205,6 +216,21 @@ func startFakeYunshuPOP(t *testing.T, rejectUserAttr bool) (srv *httptest.Server
 			return
 		}
 		defer sshConn.Close()
+		cap.mu.Lock()
+		cap.sshConns++
+		closeSSH := cap.closeSSH
+		cap.mu.Unlock()
+		if closeSSH != nil {
+			go func() {
+				done := make(chan struct{})
+				go func() { _ = sshConn.Wait(); close(done) }()
+				select {
+				case <-closeSSH:
+					_ = sshConn.Close()
+				case <-done:
+				}
+			}()
+		}
 
 		userAttrReady := make(chan struct{})
 		var readyOnce sync.Once
@@ -266,6 +292,11 @@ func startFakeYunshuPOP(t *testing.T, rejectUserAttr bool) (srv *httptest.Server
 				continue
 			}
 			go ssh.DiscardRequests(chReqs)
+			if strings.HasSuffix(extra, ",udp,0.0.0.0,0,dWRw") {
+				cap.mu.Lock()
+				cap.udpChannels++
+				cap.mu.Unlock()
+			}
 			go func(ch ssh.Channel, extra string) {
 				defer ch.Close()
 				if strings.Contains(extra, ",udp,0.0.0.0,0,") || strings.Contains(extra, ",icmpv4,0.0.0.0,0,") {
@@ -276,9 +307,21 @@ func startFakeYunshuPOP(t *testing.T, rejectUserAttr bool) (srv *httptest.Server
 						if err := dec.Decode(&pkt); err != nil {
 							return
 						}
+						parts := strings.Split(pkt.Dst, ",")
+						if len(parts) == 5 && parts[1] == "udp" && parts[2] == "malformed-reply.test" {
+							_ = enc.Encode(yunshuPacket{
+								Src:     pkt.Src,
+								Dst:     "bad,dst",
+								Payload: []byte("should-drop"),
+							})
+						}
+						replyDst := pkt.Dst
+						if len(parts) == 5 && parts[1] == "udp" && parts[2] == "resolve-ip.test" {
+							replyDst = fmt.Sprintf("%s,udp,203.0.113.9,%s,dWRw", parts[0], parts[3])
+						}
 						reply := yunshuPacket{
 							Src:     pkt.Src,
-							Dst:     pkt.Dst,
+							Dst:     replyDst,
 							Payload: fmt.Appendf(nil, "pkt[%s|%s]:%s", pkt.PktType, pkt.Dst, pkt.Payload),
 						}
 						if err := enc.Encode(reply); err != nil {
@@ -507,5 +550,367 @@ func TestYunshuUserAttrRejected(t *testing.T) {
 	}
 	if err := c.Wait(); err == nil {
 		t.Fatal("expected error when user_attr is rejected")
+	}
+}
+
+func TestYunshuUDPListenPacket(t *testing.T) {
+	srv, fp, cap := startFakeYunshuPOP(t, false)
+	c, err := NewClient(&Config{
+		Server:           srv.URL,
+		Fingerprint:      fp,
+		KeepAlive:        5 * time.Second,
+		MaxRetryCount:    0,
+		MinRetryInterval: 50 * time.Millisecond,
+		TLS:              TLSConfig{SkipVerify: true},
+		Yunshu:           &YunshuConfig{Token: "tok", Line: "pa"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := c.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = c.Close()
+		_ = c.Wait()
+	}()
+	if !c.Ready(ctx) {
+		t.Fatal("client did not become ready")
+	}
+
+	// Delimiter injection in host/port must be rejected on TCP, UDP DialContext, and WriteTo.
+	if _, err := c.DialContext(ctx, "tcp", "bad,host:443"); err == nil {
+		t.Fatal("expected error for TCP host containing comma")
+	}
+	if _, err := c.DialContext(ctx, "udp", "bad,host:53"); err == nil {
+		t.Fatal("expected error for UDP host containing comma")
+	}
+
+	pc, err := c.ListenPacket(ctx)
+	if err != nil {
+		t.Fatalf("ListenPacket: %v", err)
+	}
+	defer pc.Close()
+	if _, ok := pc.(net.Conn); ok {
+		t.Fatal("ListenPacket result should not implement net.Conn")
+	}
+	if _, err := pc.WriteTo([]byte("x"), yunshuAddr{network: "udp", address: "bad\nhost:53"}); err == nil {
+		t.Fatal("expected error for WriteTo host containing newline")
+	}
+	localUDP, ok := pc.LocalAddr().(*net.UDPAddr)
+	if !ok || localUDP.IP.To4()[3] == 0 {
+		t.Fatalf("unexpected LocalAddr: %T %v", pc.LocalAddr(), pc.LocalAddr())
+	}
+	_ = pc.SetReadDeadline(time.Now().Add(3 * time.Second))
+	buf := make([]byte, 512)
+
+	if _, err := pc.WriteTo([]byte("stun"), &net.UDPAddr{IP: net.IPv4(1, 1, 1, 1), Port: 3478}); err != nil {
+		t.Fatalf("WriteTo IP: %v", err)
+	}
+	n, from, err := pc.ReadFrom(buf)
+	if err != nil {
+		t.Fatalf("ReadFrom IP: %v", err)
+	}
+	if udpFrom, ok := from.(*net.UDPAddr); !ok || udpFrom.String() != "1.1.1.1:3478" {
+		t.Fatalf("ReadFrom IP addr: got %T %q", from, from)
+	}
+	if want := "pkt[|pa,udp,1.1.1.1,3478,dWRw]:stun"; string(buf[:n]) != want {
+		t.Fatalf("ReadFrom IP payload: got %q, want %q", buf[:n], want)
+	}
+
+	if _, err := pc.WriteTo([]byte("h3"), yunshuAddr{network: "udp", address: "resolve-ip.test:443"}); err != nil {
+		t.Fatalf("WriteTo resolved domain: %v", err)
+	}
+	n, from, err = pc.ReadFrom(buf)
+	if err != nil {
+		t.Fatalf("ReadFrom resolved IP: %v", err)
+	}
+	if udpFrom, ok := from.(*net.UDPAddr); !ok || udpFrom.String() != "203.0.113.9:443" {
+		t.Fatalf("ReadFrom resolved IP addr: got %T %q", from, from)
+	}
+
+	if _, err := pc.WriteTo([]byte("probe"), yunshuAddr{network: "udp", address: "malformed-reply.test:5353"}); err != nil {
+		t.Fatalf("WriteTo malformed test: %v", err)
+	}
+	n, from, err = pc.ReadFrom(buf)
+	if err != nil {
+		t.Fatalf("ReadFrom after malformed: %v", err)
+	}
+	if from.String() != "malformed-reply.test:5353" {
+		t.Fatalf("ReadFrom domain addr: got %q", from)
+	}
+	if want := "pkt[|pa,udp,malformed-reply.test,5353,dWRw]:probe"; string(buf[:n]) != want {
+		t.Fatalf("ReadFrom after malformed payload: got %q, want %q", buf[:n], want)
+	}
+
+	cap.mu.Lock()
+	defer cap.mu.Unlock()
+	if cap.udpChannels != 1 {
+		t.Fatalf("expected 1 shared UDP SSH channel, got %d (channels=%v)", cap.udpChannels, cap.channels)
+	}
+}
+
+func TestYunshuAnonymousLineWireRewrite(t *testing.T) {
+	srv, fp, cap := startFakeYunshuPOP(t, false)
+	c, err := NewClient(&Config{
+		Server:           srv.URL,
+		Fingerprint:      fp,
+		MaxRetryCount:    0,
+		MinRetryInterval: 50 * time.Millisecond,
+		TLS:              TLSConfig{SkipVerify: true},
+		Yunshu:           &YunshuConfig{Token: "anony-jwt", Line: "an"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := c.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = c.Close()
+		_ = c.Wait()
+	}()
+	if !c.Ready(ctx) {
+		t.Fatal("client did not become ready")
+	}
+
+	tcpConn, err := c.DialContext(ctx, "tcp", "auth.corp.test:443")
+	if err != nil {
+		t.Fatalf("dial tcp: %v", err)
+	}
+	_, _ = tcpConn.Write([]byte("hi"))
+	_ = tcpConn.(interface{ CloseWrite() error }).CloseWrite()
+	gotTCP, err := io.ReadAll(tcpConn)
+	_ = tcpConn.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "echo[pa,tcp,auth.corp.test,443,bWljcm9zb2Nrcw==]:hi"; string(gotTCP) != want {
+		t.Fatalf("tcp wire rewrite: got %q, want %q", gotTCP, want)
+	}
+
+	udpConn, err := c.DialContext(ctx, "udp", "auth.corp.test:443")
+	if err != nil {
+		t.Fatalf("dial udp: %v", err)
+	}
+	defer udpConn.Close()
+	if _, err := udpConn.Write([]byte("hi-udp")); err != nil {
+		t.Fatal(err)
+	}
+	_ = udpConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 256)
+	n, err := udpConn.Read(buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "pkt[|pa,udp,auth.corp.test,443,dWRw]:hi-udp"; string(buf[:n]) != want {
+		t.Fatalf("udp wire rewrite: got %q, want %q", buf[:n], want)
+	}
+
+	icmpConn, err := c.DialContext(ctx, "icmp4", "8.8.8.8")
+	if err != nil {
+		t.Fatalf("dial icmp4: %v", err)
+	}
+	defer icmpConn.Close()
+	if _, err := icmpConn.Write([]byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	_ = icmpConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	n, err = icmpConn.Read(buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "pkt[icmpv4|pa,icmpv4,8.8.8.8,,aWNtcA==]:ping"; string(buf[:n]) != want {
+		t.Fatalf("icmp wire rewrite: got %q, want %q", buf[:n], want)
+	}
+
+	cap.mu.Lock()
+	defer cap.mu.Unlock()
+	if cap.udpChannels != 1 {
+		t.Fatalf("expected 1 UDP channel, got %d (channels=%v)", cap.udpChannels, cap.channels)
+	}
+}
+
+func TestYunshuUDPConcurrentDialSingleflight(t *testing.T) {
+	srv, fp, cap := startFakeYunshuPOP(t, false)
+	c, err := NewClient(&Config{
+		Server:           srv.URL,
+		Fingerprint:      fp,
+		MaxRetryCount:    0,
+		MinRetryInterval: 50 * time.Millisecond,
+		TLS:              TLSConfig{SkipVerify: true},
+		Yunshu:           &YunshuConfig{Token: "tok", Line: "ia"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := c.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = c.Close()
+		_ = c.Wait()
+	}()
+	if !c.Ready(ctx) {
+		t.Fatal("client did not become ready")
+	}
+
+	const workers = 16
+	var wg sync.WaitGroup
+	errCh := make(chan error, workers)
+	for i := range workers {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			target := fmt.Sprintf("svc-%d.internal:443", id)
+			conn, err := c.DialContext(ctx, "udp", target)
+			if err != nil {
+				errCh <- err
+				return
+			}
+			defer conn.Close()
+			payload := fmt.Sprintf("msg-%d", id)
+			if _, err := conn.Write([]byte(payload)); err != nil {
+				errCh <- err
+				return
+			}
+			_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+			buf := make([]byte, 256)
+			n, err := conn.Read(buf)
+			if err != nil {
+				errCh <- err
+				return
+			}
+			want := fmt.Sprintf("pkt[|ia,udp,svc-%d.internal,443,dWRw]:%s", id, payload)
+			if string(buf[:n]) != want {
+				errCh <- fmt.Errorf("worker %d: got %q, want %q", id, buf[:n], want)
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatal(err)
+	}
+
+	cap.mu.Lock()
+	defer cap.mu.Unlock()
+	if cap.udpChannels != 1 || len(cap.channels) != 1 || cap.channels[0] != "tunnel:ia,udp,0.0.0.0,0,dWRw" {
+		t.Fatalf("expected 1 UDP channel, got count=%d channels=%v", cap.udpChannels, cap.channels)
+	}
+}
+
+func TestYunshuUDPReconnect(t *testing.T) {
+	srv, fp, cap := startFakeYunshuPOP(t, false)
+	dropFirst := make(chan struct{})
+	cap.mu.Lock()
+	cap.closeSSH = dropFirst
+	cap.mu.Unlock()
+
+	c, err := NewClient(&Config{
+		Server:           srv.URL,
+		Fingerprint:      fp,
+		MaxRetryCount:    -1,
+		MinRetryInterval: 30 * time.Millisecond,
+		TLS:              TLSConfig{SkipVerify: true},
+		Yunshu:           &YunshuConfig{Token: "tok", Line: "pa"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := c.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = c.Close()
+		_ = c.Wait()
+	}()
+	if !c.Ready(ctx) {
+		t.Fatal("client did not become ready")
+	}
+
+	dconn, err := c.DialContext(ctx, "udp", "dns.corp.test:53")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dconn.Close()
+	pc, err := c.ListenPacket(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pc.Close()
+
+	if _, err := dconn.Write([]byte("conn-1")); err != nil {
+		t.Fatal(err)
+	}
+	_ = dconn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	buf := make([]byte, 256)
+	n, err := dconn.Read(buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "pkt[|pa,udp,dns.corp.test,53,dWRw]:conn-1"; string(buf[:n]) != want {
+		t.Fatalf("conn-1: got %q, want %q", buf[:n], want)
+	}
+
+	cap.mu.Lock()
+	cap.closeSSH = nil
+	cap.mu.Unlock()
+	close(dropFirst)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		cap.mu.Lock()
+		conns := cap.sshConns
+		cap.mu.Unlock()
+		if conns >= 2 && c.Ready(ctx) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	var gotDial string
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := dconn.Write([]byte("conn-2")); err == nil {
+			_ = dconn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+			if n, err := dconn.Read(buf); err == nil {
+				gotDial = string(buf[:n])
+				break
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if want := "pkt[|pa,udp,dns.corp.test,53,dWRw]:conn-2"; gotDial != want {
+		t.Fatalf("DialContext after SSH reconnect: got %q, want %q", gotDial, want)
+	}
+	if _, err := pc.WriteTo([]byte("pc-2"), &net.UDPAddr{IP: net.IPv4(1, 1, 1, 1), Port: 53}); err != nil {
+		t.Fatalf("ListenPacket WriteTo after reconnect: %v", err)
+	}
+	_ = pc.SetReadDeadline(time.Now().Add(3 * time.Second))
+	n, from, err := pc.ReadFrom(buf)
+	if err != nil {
+		t.Fatalf("ListenPacket ReadFrom after reconnect: %v", err)
+	}
+	if from.String() != "1.1.1.1:53" || string(buf[:n]) != "pkt[|pa,udp,1.1.1.1,53,dWRw]:pc-2" {
+		t.Fatalf("ListenPacket after reconnect: from=%q payload=%q", from, buf[:n])
+	}
+}
+
+func TestNonYunshuListenPacketRejected(t *testing.T) {
+	c, err := NewClient(&Config{Server: "http://127.0.0.1:8080"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ListenPacket(context.Background()); !errors.Is(err, net.UnknownNetworkError("udp")) {
+		t.Fatalf("non-yunshu ListenPacket: got %v", err)
 	}
 }
