@@ -227,7 +227,7 @@ func (y *yunshuDialect) openTCPChannel(sshConn ssh.Conn, address string) (ssh.Ch
 	return sshConn.OpenChannel("tunnel", []byte(extra))
 }
 
-// dialDatagram registers a flow locally; the first write opens the shared channel.
+// dialDatagram registers a flow without waiting for a connection.
 func (y *yunshuDialect) dialDatagram(network, address string) (net.Conn, error) {
 	var (
 		mux     *yunshuMux
@@ -252,6 +252,13 @@ func (y *yunshuDialect) dialDatagram(network, address string) (net.Conn, error) 
 		dst = fmt.Sprintf("%s,icmpv4,%s,,%s", y.line, host, yunshuICMPSourceB64)
 	default:
 		return nil, net.UnknownNetworkError(network)
+	}
+	// Opening the channel here keeps its round trip out of the first ping's RTT.
+	mux.mu.Lock()
+	err := mux.openChannel()
+	mux.mu.Unlock()
+	if err != nil {
+		return nil, err
 	}
 	return mux.newFlow(network, pktType, dst, address), nil
 }
@@ -311,21 +318,31 @@ func (m *yunshuMux) readLoop(ch ssh.Channel) {
 	}
 }
 
+// openChannel opens the shared channel if connected and not already open.
+// Caller holds m.mu.
+func (m *yunshuMux) openChannel() error {
+	if m.sshConn == nil || m.ch != nil {
+		return nil
+	}
+	ch, reqs, err := m.sshConn.OpenChannel("tunnel", []byte(m.openExtra))
+	if err != nil {
+		return err
+	}
+	go ssh.DiscardRequests(reqs)
+	m.ch, m.enc = ch, gob.NewEncoder(ch)
+	go m.readLoop(ch)
+	return nil
+}
+
 // send drops pkt while the tunnel is disconnected, as a datagram network would.
 func (m *yunshuMux) send(pkt yunshuPacket) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.sshConn == nil {
-		return nil
+	if err := m.openChannel(); err != nil {
+		return err
 	}
 	if m.ch == nil {
-		ch, reqs, err := m.sshConn.OpenChannel("tunnel", []byte(m.openExtra))
-		if err != nil {
-			return err
-		}
-		go ssh.DiscardRequests(reqs)
-		m.ch, m.enc = ch, gob.NewEncoder(ch)
-		go m.readLoop(ch)
+		return nil
 	}
 	if err := m.enc.Encode(pkt); err != nil {
 		_ = m.ch.Close()
