@@ -2,7 +2,6 @@ package chclient
 
 import (
 	"bytes"
-	"context"
 	"encoding/base64"
 	"encoding/gob"
 	"encoding/json"
@@ -86,10 +85,6 @@ type yunshuDialect struct {
 	extraInfo       []byte
 	sourceB64       string
 
-	sshMu    sync.Mutex
-	sshConn  ssh.Conn
-	sshReady chan struct{}
-
 	udpMux  *yunshuMux
 	icmpMux *yunshuMux
 }
@@ -143,7 +138,6 @@ func newYunshuDialect(c *YunshuConfig) (*yunshuDialect, error) {
 		userAttr:        append([]byte(nil), userAttr...),
 		extraInfo:       append([]byte(nil), extraInfo...),
 		sourceB64:       base64.StdEncoding.EncodeToString([]byte(source)),
-		sshReady:        make(chan struct{}),
 		udpMux:          newYunshuMux(fmt.Sprintf("%s,udp,0.0.0.0,0,%s", line, yunshuUDPSourceB64)),
 		icmpMux:         newYunshuMux(fmt.Sprintf("%s,icmpv4,0.0.0.0,0,%s", line, yunshuICMPSourceB64)),
 	}, nil
@@ -202,38 +196,10 @@ func (y *yunshuDialect) handshake(sshConn ssh.Conn) error {
 	return nil
 }
 
+// bindSSH sets the connection carrying datagrams, or nil while disconnected.
 func (y *yunshuDialect) bindSSH(conn ssh.Conn) {
-	y.sshMu.Lock()
-	y.sshConn = conn
-	close(y.sshReady)
-	y.sshMu.Unlock()
-}
-
-func (y *yunshuDialect) unbindSSH(conn ssh.Conn) {
-	y.sshMu.Lock()
-	if y.sshConn == conn {
-		y.sshConn = nil
-		y.sshReady = make(chan struct{})
-	}
-	y.sshMu.Unlock()
-	y.udpMux.reset(conn)
-	y.icmpMux.reset(conn)
-}
-
-func (y *yunshuDialect) getSSH(ctx context.Context) ssh.Conn {
-	for {
-		y.sshMu.Lock()
-		conn, ready := y.sshConn, y.sshReady
-		y.sshMu.Unlock()
-		if conn != nil {
-			return conn
-		}
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-ready:
-		}
-	}
+	y.udpMux.bind(conn)
+	y.icmpMux.bind(conn)
 }
 
 func (y *yunshuDialect) wrapSSH(sshConn ssh.Conn) ssh.Conn {
@@ -261,7 +227,8 @@ func (y *yunshuDialect) openTCPChannel(sshConn ssh.Conn, address string) (ssh.Ch
 	return sshConn.OpenChannel("tunnel", []byte(extra))
 }
 
-func (y *yunshuDialect) dialDatagram(ctx context.Context, network, address string) (net.Conn, error) {
+// dialDatagram registers a flow locally; the first write opens the shared channel.
+func (y *yunshuDialect) dialDatagram(network, address string) (net.Conn, error) {
 	var (
 		mux     *yunshuMux
 		pktType string
@@ -286,26 +253,17 @@ func (y *yunshuDialect) dialDatagram(ctx context.Context, network, address strin
 	default:
 		return nil, net.UnknownNetworkError(network)
 	}
-	if _, err := mux.ensureChannel(ctx, y.getSSH); err != nil {
-		return nil, err
-	}
-	return mux.newFlow(y.getSSH, network, pktType, dst, address), nil
-}
-
-// yunshuChannel wraps a single multiplexed gob-encoded SSH tunnel channel.
-type yunshuChannel struct {
-	sshConn ssh.Conn
-	ch      ssh.Channel
-	encMu   sync.Mutex
-	enc     *gob.Encoder
+	return mux.newFlow(network, pktType, dst, address), nil
 }
 
 // yunshuMux multiplexes datagram flows over one long-lived Yunshu SSH channel.
 type yunshuMux struct {
 	openExtra string
 
-	chanMu sync.Mutex
-	cur    *yunshuChannel
+	mu      sync.Mutex
+	sshConn ssh.Conn
+	ch      ssh.Channel
+	enc     *gob.Encoder
 
 	nextID  atomic.Uint64
 	flowsMu sync.RWMutex
@@ -319,100 +277,22 @@ func newYunshuMux(openExtra string) *yunshuMux {
 	}
 }
 
-func (m *yunshuMux) ensureChannel(ctx context.Context, getSSH func(context.Context) ssh.Conn) (*yunshuChannel, error) {
-	sshConn := getSSH(ctx)
-	if sshConn == nil {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		return nil, errors.New("no remote connection")
-	}
-
-	m.chanMu.Lock()
-	if m.cur != nil && m.cur.sshConn == sshConn {
-		yc := m.cur
-		m.chanMu.Unlock()
-		return yc, nil
-	}
-	m.chanMu.Unlock()
-
-	type openResult struct {
-		ch   ssh.Channel
-		reqs <-chan *ssh.Request
-		err  error
-	}
-	results := make(chan openResult, 1)
-	go func() {
-		ch, reqs, err := sshConn.OpenChannel("tunnel", []byte(m.openExtra))
-		results <- openResult{ch: ch, reqs: reqs, err: err}
-	}()
-	var res openResult
-	select {
-	case res = <-results:
-	case <-ctx.Done():
-		go func() {
-			if r := <-results; r.err == nil {
-				_ = r.ch.Close()
-			}
-		}()
-		return nil, ctx.Err()
-	}
-	if res.err != nil {
-		return nil, res.err
-	}
-	go ssh.DiscardRequests(res.reqs)
-
-	yc := &yunshuChannel{
-		sshConn: sshConn,
-		ch:      res.ch,
-		enc:     gob.NewEncoder(res.ch),
-	}
-
-	m.chanMu.Lock()
-	if m.cur != nil && m.cur.sshConn == sshConn {
-		existing := m.cur
-		m.chanMu.Unlock()
-		_ = res.ch.Close()
-		return existing, nil
-	}
-	old := m.cur
-	m.cur = yc
-	m.chanMu.Unlock()
-	if old != nil {
-		_ = old.ch.Close()
-	}
-
-	go m.readLoop(yc)
-	return yc, nil
+func (m *yunshuMux) bind(conn ssh.Conn) {
+	m.mu.Lock()
+	m.sshConn, m.ch, m.enc = conn, nil, nil
+	m.mu.Unlock()
 }
 
-func (m *yunshuMux) clearChannel(yc *yunshuChannel) {
-	m.chanMu.Lock()
-	if m.cur == yc {
-		m.cur = nil
-	}
-	m.chanMu.Unlock()
-}
-
-func (m *yunshuMux) reset(sshConn ssh.Conn) {
-	m.chanMu.Lock()
-	var old *yunshuChannel
-	if m.cur != nil && m.cur.sshConn == sshConn {
-		old = m.cur
-		m.cur = nil
-	}
-	m.chanMu.Unlock()
-	if old != nil {
-		_ = old.ch.Close()
-	}
-}
-
-func (m *yunshuMux) readLoop(yc *yunshuChannel) {
+func (m *yunshuMux) readLoop(ch ssh.Channel) {
 	defer func() {
-		_ = yc.ch.Close()
-		m.clearChannel(yc)
+		_ = ch.Close()
+		m.mu.Lock()
+		if m.ch == ch {
+			m.ch, m.enc = nil, nil
+		}
+		m.mu.Unlock()
 	}()
-	dec := gob.NewDecoder(yc.ch)
+	dec := gob.NewDecoder(ch)
 	for {
 		var pkt yunshuPacket
 		if err := dec.Decode(&pkt); err != nil {
@@ -426,29 +306,36 @@ func (m *yunshuMux) readLoop(yc *yunshuChannel) {
 		}
 		select {
 		case flow.recv <- pkt.Payload:
-		case <-flow.closed:
 		default:
 		}
 	}
 }
 
-func (m *yunshuMux) send(ctx context.Context, getSSH func(context.Context) ssh.Conn, pkt yunshuPacket) error {
-	yc, err := m.ensureChannel(ctx, getSSH)
-	if err != nil {
-		return err
+// send drops pkt while the tunnel is disconnected, as a datagram network would.
+func (m *yunshuMux) send(pkt yunshuPacket) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.sshConn == nil {
+		return nil
 	}
-	yc.encMu.Lock()
-	err = yc.enc.Encode(pkt)
-	yc.encMu.Unlock()
-	if err != nil {
-		_ = yc.ch.Close()
-		m.clearChannel(yc)
+	if m.ch == nil {
+		ch, reqs, err := m.sshConn.OpenChannel("tunnel", []byte(m.openExtra))
+		if err != nil {
+			return err
+		}
+		go ssh.DiscardRequests(reqs)
+		m.ch, m.enc = ch, gob.NewEncoder(ch)
+		go m.readLoop(ch)
+	}
+	if err := m.enc.Encode(pkt); err != nil {
+		_ = m.ch.Close()
+		m.ch, m.enc = nil, nil
 		return err
 	}
 	return nil
 }
 
-func (m *yunshuMux) newFlow(getSSH func(context.Context) ssh.Conn, network, pktType, dst, remote string) *yunshuDatagramConn {
+func (m *yunshuMux) newFlow(network, pktType, dst, remote string) *yunshuDatagramConn {
 	id := m.nextID.Add(1)
 	// Encode the flow ID as a valid 127.x.y.z:port so POPs that parse Src as a UDPAddr accept it.
 	port := (id-1)%65535 + 1
@@ -457,7 +344,6 @@ func (m *yunshuMux) newFlow(getSSH func(context.Context) ssh.Conn, network, pktT
 
 	c := &yunshuDatagramConn{
 		mux:            m,
-		getSSH:         getSSH,
 		network:        network,
 		pktType:        pktType,
 		src:            src,
@@ -475,7 +361,6 @@ func (m *yunshuMux) newFlow(getSSH func(context.Context) ssh.Conn, network, pktT
 
 type yunshuDatagramConn struct {
 	mux     *yunshuMux
-	getSSH  func(context.Context) ssh.Conn
 	network string
 	pktType string
 	src     string
@@ -488,7 +373,6 @@ type yunshuDatagramConn struct {
 
 	mu             sync.Mutex
 	readDeadline   time.Time
-	writeDeadline  time.Time
 	readDeadlineCh chan struct{}
 }
 
@@ -538,30 +422,12 @@ func (c *yunshuDatagramConn) Write(b []byte) (int, error) {
 	default:
 	}
 
-	c.mu.Lock()
-	dl := c.writeDeadline
-	c.mu.Unlock()
-
-	ctx := context.Background()
-	var cancel context.CancelFunc
-	if !dl.IsZero() {
-		if time.Until(dl) <= 0 {
-			return 0, os.ErrDeadlineExceeded
-		}
-		ctx, cancel = context.WithDeadline(ctx, dl)
-		defer cancel()
-	}
-
-	err := c.mux.send(ctx, c.getSSH, yunshuPacket{
+	if err := c.mux.send(yunshuPacket{
 		PktType: c.pktType,
 		Src:     c.src,
 		Dst:     c.dst,
 		Payload: b,
-	})
-	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			return 0, os.ErrDeadlineExceeded
-		}
+	}); err != nil {
 		return 0, err
 	}
 	return len(b), nil
@@ -595,12 +461,8 @@ func (c *yunshuDatagramConn) SetReadDeadline(t time.Time) error {
 	return nil
 }
 
-func (c *yunshuDatagramConn) SetWriteDeadline(t time.Time) error {
-	c.mu.Lock()
-	c.writeDeadline = t
-	c.mu.Unlock()
-	return nil
-}
+// SetWriteDeadline is a no-op: writes never wait for a connection.
+func (c *yunshuDatagramConn) SetWriteDeadline(time.Time) error { return nil }
 
 type yunshuAddr struct {
 	network string

@@ -307,6 +307,21 @@ func freeTCPAddr(t *testing.T) string {
 	return addr
 }
 
+func TestYunshuDatagramWriteWhileDisconnected(t *testing.T) {
+	y, err := newYunshuDialect(&YunshuConfig{Token: "test-jwt-value"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := y.dialDatagram("udp", "1.1.1.1:53")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.Write([]byte("q")); err != nil {
+		t.Fatalf("write while disconnected: got %v, want silent drop", err)
+	}
+}
+
 func TestYunshuForwardingAndDial(t *testing.T) {
 	srv, fp, cap := startFakeYunshuPOP(t, false)
 	tcpAddr := freeTCPAddr(t)

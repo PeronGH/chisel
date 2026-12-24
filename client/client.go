@@ -360,9 +360,10 @@ func (c *Client) Ready(ctx context.Context) bool {
 // DialContext connects to an address through the tunnel, without
 // binding a local listener. The client must be started.
 // In Yunshu mode, "tcp", "udp" (host:port), and "icmp4" (host) are supported.
+// Datagram networks return immediately and drop writes while disconnected.
 func (c *Client) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	if c.yunshu != nil && network != "tcp" {
-		return c.yunshu.dialDatagram(ctx, network, address)
+		return c.yunshu.dialDatagram(network, address)
 	}
 	return c.tunnel.DialContext(ctx, network, address)
 }

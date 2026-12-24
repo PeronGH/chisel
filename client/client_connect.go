@@ -136,7 +136,7 @@ func (c *Client) connectionOnce(ctx context.Context) (connected bool, err error)
 			return false, err
 		}
 		c.yunshu.bindSSH(sshConn)
-		defer c.yunshu.unbindSSH(sshConn)
+		defer c.yunshu.bindSSH(nil)
 		sshConn = c.yunshu.wrapSSH(sshConn)
 	} else {
 		_, configerr, err := sshConn.SendRequest(
