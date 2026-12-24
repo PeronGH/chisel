@@ -4,8 +4,8 @@ import (
 	"net"
 	"time"
 
+	"github.com/PeronGH/chisel/share/settings"
 	"github.com/gorilla/websocket"
-	"github.com/jpillora/chisel/share/settings"
 )
 
 type wsConn struct {

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jpillora/chisel/share/cio"
+	"github.com/PeronGH/chisel/share/cio"
 	"golang.org/x/crypto/ssh"
 )
 

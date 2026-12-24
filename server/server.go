@@ -11,12 +11,12 @@ import (
 	"regexp"
 	"time"
 
+	chshare "github.com/PeronGH/chisel/share"
+	"github.com/PeronGH/chisel/share/ccrypto"
+	"github.com/PeronGH/chisel/share/cio"
+	"github.com/PeronGH/chisel/share/cnet"
+	"github.com/PeronGH/chisel/share/settings"
 	"github.com/gorilla/websocket"
-	chshare "github.com/jpillora/chisel/share"
-	"github.com/jpillora/chisel/share/ccrypto"
-	"github.com/jpillora/chisel/share/cio"
-	"github.com/jpillora/chisel/share/cnet"
-	"github.com/jpillora/chisel/share/settings"
 	"github.com/jpillora/requestlog"
 	"golang.org/x/crypto/ssh"
 )

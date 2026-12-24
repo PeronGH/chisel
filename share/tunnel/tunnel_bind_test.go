@@ -5,8 +5,8 @@ import (
 	"net"
 	"testing"
 
-	"github.com/jpillora/chisel/share/cio"
-	"github.com/jpillora/chisel/share/settings"
+	"github.com/PeronGH/chisel/share/cio"
+	"github.com/PeronGH/chisel/share/settings"
 )
 
 // TestBindRemotesUnbindsOnPartialFailure verifies that when one remote

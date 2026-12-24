@@ -12,9 +12,9 @@ import (
 	"time"
 
 	"github.com/armon/go-socks5"
-	"github.com/jpillora/chisel/share/cio"
-	"github.com/jpillora/chisel/share/cnet"
-	"github.com/jpillora/chisel/share/settings"
+	"github.com/PeronGH/chisel/share/cio"
+	"github.com/PeronGH/chisel/share/cnet"
+	"github.com/PeronGH/chisel/share/settings"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/sync/errgroup"
 )

@@ -7,10 +7,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	chshare "github.com/jpillora/chisel/share"
-	"github.com/jpillora/chisel/share/cnet"
-	"github.com/jpillora/chisel/share/settings"
-	"github.com/jpillora/chisel/share/tunnel"
+	chshare "github.com/PeronGH/chisel/share"
+	"github.com/PeronGH/chisel/share/cnet"
+	"github.com/PeronGH/chisel/share/settings"
+	"github.com/PeronGH/chisel/share/tunnel"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/sync/errgroup"
 )

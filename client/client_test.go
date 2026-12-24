@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jpillora/chisel/share/ccrypto"
+	"github.com/PeronGH/chisel/share/ccrypto"
 	"golang.org/x/crypto/ssh"
 )
 

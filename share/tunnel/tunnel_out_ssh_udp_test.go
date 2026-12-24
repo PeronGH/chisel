@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jpillora/chisel/share/cio"
+	"github.com/PeronGH/chisel/share/cio"
 )
 
 // TestUDPSweepWriteOnly verifies that only stale write-only connections

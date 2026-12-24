@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jpillora/chisel/share/cio"
-	"github.com/jpillora/chisel/share/settings"
+	"github.com/PeronGH/chisel/share/cio"
+	"github.com/PeronGH/chisel/share/settings"
 	"golang.org/x/crypto/ssh"
 )
 

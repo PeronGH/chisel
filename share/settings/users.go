@@ -12,8 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/PeronGH/chisel/share/cio"
 	"github.com/fsnotify/fsnotify"
-	"github.com/jpillora/chisel/share/cio"
 )
 
 type Users struct {

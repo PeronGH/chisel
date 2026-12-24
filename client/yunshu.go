@@ -16,7 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jpillora/chisel/share/settings"
+	"github.com/PeronGH/chisel/share/settings"
 	"golang.org/x/crypto/ssh"
 )
 

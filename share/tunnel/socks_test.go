@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PeronGH/chisel/share/cio"
+	"github.com/PeronGH/chisel/share/settings"
 	"github.com/armon/go-socks5"
-	"github.com/jpillora/chisel/share/cio"
-	"github.com/jpillora/chisel/share/settings"
 	"golang.org/x/crypto/ssh"
 )
 

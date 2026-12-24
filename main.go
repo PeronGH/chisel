@@ -10,12 +10,12 @@ import (
 	"strings"
 	"time"
 
-	chclient "github.com/jpillora/chisel/client"
-	chserver "github.com/jpillora/chisel/server"
-	chshare "github.com/jpillora/chisel/share"
-	"github.com/jpillora/chisel/share/ccrypto"
-	"github.com/jpillora/chisel/share/cos"
-	"github.com/jpillora/chisel/share/settings"
+	chclient "github.com/PeronGH/chisel/client"
+	chserver "github.com/PeronGH/chisel/server"
+	chshare "github.com/PeronGH/chisel/share"
+	"github.com/PeronGH/chisel/share/ccrypto"
+	"github.com/PeronGH/chisel/share/cos"
+	"github.com/PeronGH/chisel/share/settings"
 	"github.com/jpillora/opts"
 )
 

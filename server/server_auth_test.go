@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jpillora/chisel/share/cio"
+	"github.com/PeronGH/chisel/share/cio"
 )
 
 type testConnMeta struct {

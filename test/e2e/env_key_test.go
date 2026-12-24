@@ -4,8 +4,8 @@ import (
 	"os"
 	"testing"
 
-	chclient "github.com/jpillora/chisel/client"
-	chserver "github.com/jpillora/chisel/server"
+	chclient "github.com/PeronGH/chisel/client"
+	chserver "github.com/PeronGH/chisel/server"
 )
 
 func TestChiselKeyEnvironmentVariable(t *testing.T) {

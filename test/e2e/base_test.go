@@ -3,8 +3,8 @@ package e2e_test
 import (
 	"testing"
 
-	chclient "github.com/jpillora/chisel/client"
-	chserver "github.com/jpillora/chisel/server"
+	chclient "github.com/PeronGH/chisel/client"
+	chserver "github.com/PeronGH/chisel/server"
 )
 
 func TestBase(t *testing.T) {

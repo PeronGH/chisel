@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	chclient "github.com/jpillora/chisel/client"
-	chserver "github.com/jpillora/chisel/server"
-	"github.com/jpillora/chisel/share/settings"
+	chclient "github.com/PeronGH/chisel/client"
+	chserver "github.com/PeronGH/chisel/server"
+	"github.com/PeronGH/chisel/share/settings"
 )
 
 const debug = true
