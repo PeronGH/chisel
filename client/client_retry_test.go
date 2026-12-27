@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -11,6 +13,7 @@ import (
 	"time"
 
 	chserver "github.com/PeronGH/chisel/server"
+	"github.com/gorilla/websocket"
 )
 
 func TestRetryIntervalDefaults(t *testing.T) {
@@ -160,4 +163,56 @@ func availableTCPPort(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return strconv.Itoa(port)
+}
+
+// TestStalledHandshake verifies that a server which goes silent after the
+// websocket upgrade blocks neither reconnection nor shutdown.
+func TestStalledHandshake(t *testing.T) {
+	upgraded := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		t.Cleanup(func() { conn.Close() })
+		upgraded <- struct{}{}
+	}))
+	defer server.Close()
+
+	start := func(ctx context.Context) <-chan error {
+		c, err := NewClient(&Config{Server: server.URL, MaxRetryCount: 0})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Start(ctx); err != nil {
+			t.Fatal(err)
+		}
+		<-upgraded
+		done := make(chan error, 1)
+		go func() { done <- c.Wait() }()
+		return done
+	}
+	wait := func(done <-chan error) error {
+		select {
+		case err := <-done:
+			return err
+		case <-time.After(5 * time.Second):
+			t.Fatal("client is stuck in the handshake")
+			return nil
+		}
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := start(ctx)
+	cancel()
+	if err := wait(done); err != nil {
+		t.Errorf("cancelled client returned %v", err)
+	}
+
+	t.Setenv("CHISEL_SSH_TIMEOUT", "100ms")
+	if err := wait(start(context.Background())); err == nil {
+		t.Error("expected an error after the handshake timed out")
+	}
 }

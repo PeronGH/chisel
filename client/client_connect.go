@@ -112,6 +112,10 @@ func (c *Client) connectionOnce(ctx context.Context) (connected bool, err error)
 		return false, err
 	}
 	conn := cnet.NewWebSocketConn(wsConn)
+	//ssh.NewClientConn ignores both ctx and sshConfig.Timeout,
+	//so apply them here to cover the ssh and chisel handshakes
+	context.AfterFunc(ctx, func() { conn.Close() })
+	conn.SetReadDeadline(time.Now().Add(c.sshConfig.Timeout))
 	// perform SSH handshake on net.Conn
 	c.Debugf("Handshaking...")
 	sshConn, chans, reqs, err := ssh.NewClientConn(conn, "", c.sshConfig)
@@ -152,6 +156,7 @@ func (c *Client) connectionOnce(ctx context.Context) (connected bool, err error)
 			return false, errors.New(string(configerr))
 		}
 	}
+	conn.SetReadDeadline(time.Time{})
 	c.Infof("Connected (Latency %s)", time.Since(t0))
 	//connected, handover ssh connection for tunnel to use, and block
 	err = c.tunnel.BindSSH(ctx, sshConn, reqs, chans)
