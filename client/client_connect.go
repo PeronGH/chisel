@@ -111,7 +111,7 @@ func (c *Client) connectionOnce(ctx context.Context) (connected bool, err error)
 	if err != nil {
 		return false, err
 	}
-	conn := cnet.NewWebSocketConn(wsConn)
+	conn := &lossConn{Conn: cnet.NewWebSocketConn(wsConn)}
 	//ssh.NewClientConn ignores both ctx and sshConfig.Timeout,
 	//so apply them here to cover the ssh and chisel handshakes
 	context.AfterFunc(ctx, func() { conn.Close() })
@@ -130,6 +130,7 @@ func (c *Client) connectionOnce(ctx context.Context) (connected bool, err error)
 		return false, err
 	}
 	defer sshConn.Close()
+	sshConn = &lossSSHConn{Conn: sshConn, transport: conn}
 	// chisel client handshake (reverse of server handshake)
 	// send configuration
 	c.Debugf("Sending config")

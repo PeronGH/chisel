@@ -1,10 +1,13 @@
 package e2e_test
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -125,5 +128,54 @@ func TestDialFailureClosesLocalConn(t *testing.T) {
 	n, err := conn.Read(b)
 	if err != io.EOF {
 		t.Fatalf("expected prompt EOF, got n=%d err=%v", n, err)
+	}
+}
+
+// TestLostTunnelResetsLocalConn verifies that losing the tunnel mid-stream does
+// not look like the target finishing its reply.
+func TestLostTunnelResetsLocalConn(t *testing.T) {
+	tl, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tl.Close()
+	go func() {
+		for {
+			c, err := tl.Accept()
+			if err != nil {
+				return
+			}
+			defer c.Close()
+			c.Write([]byte("partial"))
+		}
+	}()
+	tunnelPort := availablePort()
+	transports := make(chan net.Conn, 10)
+	teardown := simpleSetup(t,
+		&chserver.Config{},
+		&chclient.Config{
+			Remotes: []string{tunnelPort + ":" + tl.Addr().String()},
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				c, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+				if err == nil {
+					transports <- c
+				}
+				return c, err
+			},
+		},
+	)
+	defer teardown()
+	conn, err := net.Dial("tcp", "127.0.0.1:"+tunnelPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.ReadFull(conn, make([]byte, len("partial"))); err != nil {
+		t.Fatal(err)
+	}
+	(<-transports).Close()
+	if _, err := conn.Read(make([]byte, 1)); !errors.Is(err, syscall.ECONNRESET) {
+		t.Fatalf("got %v, want a connection reset", err)
 	}
 }
