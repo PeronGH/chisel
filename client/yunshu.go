@@ -25,7 +25,6 @@ const (
 	yunshuDefaultProtocol      = "sec_tunnel"
 	yunshuDefaultConfigVersion = "sec-tunnel-v1"
 	yunshuDefaultClientVersion = "SSH-sec-tunnel-v1-client"
-	yunshuDefaultSNI           = "sp.eagleyun.cn"
 	yunshuDefaultSource        = "microsocks"
 	yunshuDefaultUserAttr      = `{}`
 	yunshuDefaultExtraInfo     = `{"bypass_adv_policy":false,"pa_conn_groups":[],"acc_conn_groups":[]}`

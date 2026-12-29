@@ -125,7 +125,7 @@ func TestYunshuDefaultsDoNotMutateCaller(t *testing.T) {
 	if c.server != "wss://pop.example:2117/service" {
 		t.Fatalf("server URL: got %q", c.server)
 	}
-	if c.tlsConfig == nil || c.tlsConfig.ServerName != yunshuDefaultSNI {
+	if c.tlsConfig == nil || c.tlsConfig.ServerName != "" {
 		t.Fatalf("TLS ServerName: got %+v", c.tlsConfig)
 	}
 	if got := c.headers.Get("Cookie"); got != "__Host-brizoo-token=jwt-token" {

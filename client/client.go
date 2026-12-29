@@ -143,8 +143,6 @@ func NewClient(c *Config) (*Client, error) {
 		tc := &tls.Config{}
 		if c.TLS.ServerName != "" {
 			tc.ServerName = c.TLS.ServerName
-		} else if yunshu != nil {
-			tc.ServerName = yunshuDefaultSNI
 		}
 		//certificate verification config
 		if c.TLS.SkipVerify {
