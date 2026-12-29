@@ -3,6 +3,7 @@ package cnet
 import (
 	"bytes"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -28,7 +29,7 @@ func wsPair(t *testing.T, readSize int) (serverSide chan interface{}, client *we
 		defer conn.Close()
 		conn.SetDeadline(time.Now().Add(5 * time.Second))
 		buf := make([]byte, readSize)
-		n, err := conn.Read(buf)
+		n, err := io.ReadFull(conn, buf)
 		if err != nil {
 			out <- err
 			return
