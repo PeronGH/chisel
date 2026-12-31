@@ -42,6 +42,9 @@ func (c *Client) connectionLoop(ctx context.Context) error {
 		if err != nil && strings.HasSuffix(err.Error(), "use of closed network connection") {
 			err = io.EOF
 		}
+		if c.config.OnConnState != nil {
+			c.config.OnConnState(false, err)
+		}
 		//show error message and attempt counts (excluding disconnects)
 		if err != nil && err != io.EOF {
 			msg := fmt.Sprintf("Connection error: %s", err)
@@ -159,6 +162,9 @@ func (c *Client) connectionOnce(ctx context.Context) (connected bool, err error)
 	}
 	conn.SetReadDeadline(time.Time{})
 	c.Infof("Connected (Latency %s)", time.Since(t0))
+	if c.config.OnConnState != nil {
+		c.config.OnConnState(true, nil)
+	}
 	//connected, handover ssh connection for tunnel to use, and block
 	err = c.tunnel.BindSSH(ctx, sshConn, reqs, chans)
 	c.Infof("Disconnected")

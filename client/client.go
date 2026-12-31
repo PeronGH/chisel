@@ -46,6 +46,10 @@ type Config struct {
 	DialTLSContext   func(ctx context.Context, network, addr string) (net.Conn, error) `opts:"-"`
 	Yunshu           *YunshuConfig                                                     `opts:"-"`
 	Verbose          bool                                                              `opts:"name=verbose,short=v" help:"Enable verbose logging"`
+	// OnConnState, if set, is called when a connection is established, and when one ends
+	// or an attempt fails, with the reason. Stopping the client does not call it.
+	// It must not block.
+	OnConnState func(connected bool, err error) `opts:"-"`
 }
 
 // TLSConfig for a Client

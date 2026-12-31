@@ -152,6 +152,66 @@ func TestCancellationAfterConnectionWinsOverRetryExhaustion(t *testing.T) {
 	}
 }
 
+func TestOnConnState(t *testing.T) {
+	server, err := chserver.NewServer(&chserver.Config{KeySeed: "conn-state-test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := availableTCPPort(t)
+	if err := server.StartContext(t.Context(), "127.0.0.1", port); err != nil {
+		t.Fatal(err)
+	}
+
+	type state struct {
+		connected bool
+		err       error
+	}
+	states := make(chan state, 10)
+	conns := make(chan net.Conn, 1)
+	dialErr := errors.New("test dial failure")
+	var dials atomic.Int32
+	c, err := NewClient(&Config{
+		Server: "http://127.0.0.1:" + port,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if dials.Add(1) > 1 {
+				return nil, dialErr
+			}
+			conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+			conns <- conn
+			return conn, err
+		},
+		MinRetryInterval: time.Millisecond,
+		MaxRetryCount:    1,
+		OnConnState:      func(connected bool, err error) { states <- state{connected, err} },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	next := func() state {
+		t.Helper()
+		select {
+		case s := <-states:
+			return s
+		case <-time.After(5 * time.Second):
+			t.Fatal("no state reported")
+			return state{}
+		}
+	}
+	if s := next(); !s.connected || s.err != nil {
+		t.Fatalf("state after connecting = %+v", s)
+	}
+	(<-conns).Close()
+	if s := next(); s.connected || s.err == nil {
+		t.Fatalf("state after losing the connection = %+v", s)
+	}
+	if s := next(); s.connected || !errors.Is(s.err, dialErr) {
+		t.Fatalf("state after a failed retry = %+v", s)
+	}
+}
+
 func availableTCPPort(t *testing.T) string {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
