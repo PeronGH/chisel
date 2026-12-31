@@ -17,6 +17,8 @@ import (
 // The SOCKS paths use an independent client and the real encrypted tunnel.
 // MB/s counts delivered application payload once per echo, not both wire
 // directions. Timed-out requests count as loss, with a 100ms client timeout.
+// It uses IPv6 because WSL mirrored networking routes 127.0.0.1 through a
+// virtual NIC that loses fragmented datagrams.
 func BenchmarkSocksUDP(b *testing.B) {
 	b.Setenv("CHISEL_UDP_MAX_SIZE", "")
 	b.Setenv("CHISEL_UDP_MAX_CONNS", "")
@@ -25,17 +27,17 @@ func BenchmarkSocksUDP(b *testing.B) {
 		for _, size := range []int{64, 1200, 8192} {
 			for _, workers := range []int{1, 16} {
 				b.Run(fmt.Sprintf("%s/bytes=%d/clients=%d", path, size, workers), func(b *testing.B) {
-					echo := socksUDPEcho(b, "udp4", "127.0.0.1:0")
+					echo := socksUDPEcho(b, "udp6", "[::1]:0")
 					var addr string
 					if path != "direct" {
-						addr, _ = setupSocksUDP(b, path == "reverse", availablePort())
+						addr, _ = setupSocksUDPOn(b, path == "reverse", "::1", availablePort())
 					}
 					payload := bytes.Repeat([]byte{'x'}, size)
 					conns := make([]net.Conn, workers)
 					for i := range conns {
 						var err error
 						if path == "direct" {
-							conns[i], err = net.Dial("udp4", echo.String())
+							conns[i], err = net.Dial("udp6", echo.String())
 						} else {
 							client, e := socks5.NewClient(addr, "", "", 5, 0)
 							if e != nil {

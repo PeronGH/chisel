@@ -13,7 +13,7 @@ The limit tests passed at the configured boundaries, including the default 100-a
 ## Method
 
 - Linux/ARM64, four logical CPUs, Go 1.27.0, `GOMAXPROCS=4`.
-- Direct UDP, forward `udpsocks`, and reverse `R:udpsocks`, all over loopback. Both Chisel peers, the independent `txthinking/socks5` client, and the echo endpoint run in the benchmark process.
+- Direct UDP, forward `udpsocks`, and reverse `R:udpsocks`, all over IPv4 loopback; the benchmark has since moved to IPv6. Both Chisel peers, the independent `txthinking/socks5` client, and the echo endpoint run in the benchmark process.
 - Three runs per combination, one-second benchmark target per run; the table shows the median of each metric across those runs.
 - Payloads of 1,200 and 8,192 bytes. One or sixteen independent clients, each with one request outstanding. Associations and destinations are warmed before timing.
 - Default Chisel limits and socket buffers. This host reports default Linux receive/send buffers of 212,992 bytes; these were not increased for the measurements.
