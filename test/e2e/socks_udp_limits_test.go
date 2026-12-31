@@ -108,22 +108,24 @@ func TestSocksUDPDestinationLimit(t *testing.T) {
 	}
 }
 
+// Packets above the usual 1500-byte MTU use IPv6: WSL mirrored networking
+// loses fragmented UDP datagrams on 127.0.0.1.
 func TestSocksUDPPacketSizeLimit(t *testing.T) {
 	for _, reverse := range []bool{false, true} {
 		for _, test := range []struct {
-			name, setting, network, address string
-			limit                           int
+			name, setting, network, host string
+			limit                        int
 		}{
-			{"small", "64", "udp4", "127.0.0.1:0", 64},
-			{"default", "", "udp4", "127.0.0.1:0", 9012},
-			{"IPv6", "64", "udp6", "[::1]:0", 64},
-			{"clamped", "70000", "udp4", "127.0.0.1:0", 65507},
+			{"small", "64", "udp4", "127.0.0.1", 64},
+			{"default", "", "udp6", "::1", 9012},
+			{"clamped", "70000", "udp6", "::1", 65507},
 		} {
 			t.Run(fmt.Sprintf("reverse=%t/%s", reverse, test.name), func(t *testing.T) {
+				echo, observed := socksUDPLimitEcho(t, test.network, net.JoinHostPort(test.host, "0"), test.limit)
 				if test.limit == 65507 {
 					// Probe the OS independently of Chisel. macOS defaults to a
 					// smaller UDP send limit; relay failures must still fail below.
-					probe := socksUDPClient(t, "127.0.0.1")
+					probe := socksUDPClient(t, test.host)
 					_, err := probe.WriteToUDP(make([]byte, test.limit), probe.LocalAddr().(*net.UDPAddr))
 					probe.Close()
 					if errors.Is(err, syscall.EMSGSIZE) ||
@@ -135,9 +137,8 @@ func TestSocksUDPPacketSizeLimit(t *testing.T) {
 					}
 				}
 				t.Setenv("CHISEL_UDP_MAX_SIZE", test.setting)
-				echo, observed := socksUDPLimitEcho(t, test.network, test.address, test.limit)
-				addr, _ := setupSocksUDP(t, reverse, availablePort())
-				u := socksUDPClient(t, "127.0.0.1")
+				addr, _ := setupSocksUDPOn(t, reverse, test.host, availablePort())
+				u := socksUDPClient(t, test.host)
 				_, relay, code := socksUDPControl(t, addr, u.LocalAddr().(*net.UDPAddr).Port)
 				if code != 0 {
 					t.Fatal(code)

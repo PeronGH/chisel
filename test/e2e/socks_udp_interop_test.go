@@ -41,7 +41,7 @@ func TestSocksUDPThirdPartyClient(t *testing.T) {
 						t.Fatalf("third-party client connected to relay %s, want %s", relay, addr)
 					}
 					buf := make([]byte, 65535)
-					for _, size := range []int{1, 1024, 8192} {
+					for _, size := range []int{1, 1024} {
 						payload := bytes.Repeat([]byte{'x'}, size)
 						if n, err := conn.Write(payload); err != nil || n != size {
 							t.Fatalf("third-party UDP write (%d bytes): n=%d err=%v", size, n, err)
