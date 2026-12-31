@@ -4,8 +4,10 @@ import (
 	"context"
 	"io"
 	"log"
+	"math/rand/v2"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -168,15 +170,17 @@ func post(url, body string) (string, error) {
 	return string(b), nil
 }
 
+var lastPort = 10000 + rand.IntN(10000)
+
+// Ports stay below the OS ephemeral range and are never repeated: a port from
+// ":0" can be handed out again before the test binds it.
 func availablePort() string {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		log.Panic(err)
+	for {
+		lastPort++
+		port := strconv.Itoa(lastPort)
+		if l, err := net.Listen("tcp", "127.0.0.1:"+port); err == nil {
+			l.Close()
+			return port
+		}
 	}
-	l.Close()
-	_, port, err := net.SplitHostPort(l.Addr().String())
-	if err != nil {
-		log.Panic(err)
-	}
-	return port
 }
