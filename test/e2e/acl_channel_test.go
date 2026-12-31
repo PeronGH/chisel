@@ -40,7 +40,11 @@ func dialChiselSSH(t *testing.T, serverAddr, user, pass string) (ssh.Conn, <-cha
 		t.Fatalf("ssh handshake: %v", err)
 	}
 	go ssh.DiscardRequests(reqs)
-	go func() { for c := range chans { c.Reject(ssh.Prohibited, "") } }()
+	go func() {
+		for c := range chans {
+			c.Reject(ssh.Prohibited, "")
+		}
+	}()
 	return sc, chans, reqs
 }
 

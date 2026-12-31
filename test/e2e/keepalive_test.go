@@ -16,11 +16,11 @@ import (
 	chserver "github.com/PeronGH/chisel/server"
 )
 
-//freezableProxy is a TCP proxy that can silently blackhole its current
-//connections — data is discarded without closing them, so neither end
-//receives a RST or FIN. This simulates a dead path after OS sleep/wake
-//or a NAT timeout. Connections made after FreezeExisting are unaffected,
-//so reconnect attempts always succeed.
+// freezableProxy is a TCP proxy that can silently blackhole its current
+// connections — data is discarded without closing them, so neither end
+// receives a RST or FIN. This simulates a dead path after OS sleep/wake
+// or a NAT timeout. Connections made after FreezeExisting are unaffected,
+// so reconnect attempts always succeed.
 type freezableProxy struct {
 	listener net.Listener
 	target   string
@@ -42,7 +42,7 @@ func (p *freezableProxy) Addr() string { return p.listener.Addr().String() }
 
 func (p *freezableProxy) Close() { p.listener.Close() }
 
-//FreezeExisting blackholes all current connections.
+// FreezeExisting blackholes all current connections.
 func (p *freezableProxy) FreezeExisting() {
 	p.mut.Lock()
 	defer p.mut.Unlock()
@@ -90,11 +90,11 @@ func (p *freezableProxy) pipe(dst, src net.Conn, frozen *atomic.Bool) {
 	}
 }
 
-//TestKeepAliveReconnect verifies that when the network path goes silent
-//(packets dropped without RST/FIN, as after OS sleep/wake) the keepalive
-//ping timeout closes the dead connection and the client reconnects,
-//restoring port forwarding. Without the ping timeout, SendRequest blocks
-//until the kernel retransmit timeout (15+ minutes) and the tunnel hangs.
+// TestKeepAliveReconnect verifies that when the network path goes silent
+// (packets dropped without RST/FIN, as after OS sleep/wake) the keepalive
+// ping timeout closes the dead connection and the client reconnects,
+// restoring port forwarding. Without the ping timeout, SendRequest blocks
+// until the kernel retransmit timeout (15+ minutes) and the tunnel hangs.
 func TestKeepAliveReconnect(t *testing.T) {
 	const keepalive = 200 * time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
@@ -169,7 +169,7 @@ func TestKeepAliveReconnect(t *testing.T) {
 	}
 }
 
-//waitPost polls the tunnel until it returns the expected response.
+// waitPost polls the tunnel until it returns the expected response.
 func waitPost(url, body, want string, timeout time.Duration) error {
 	c := http.Client{Timeout: 2 * time.Second}
 	deadline := time.Now().Add(timeout)

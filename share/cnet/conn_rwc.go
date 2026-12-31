@@ -15,7 +15,7 @@ type closeWriter interface {
 	CloseWrite() error
 }
 
-//NewRWCConn converts a RWC into a net.Conn
+// NewRWCConn converts a RWC into a net.Conn
 func NewRWCConn(rwc io.ReadWriteCloser) net.Conn {
 	c := rwcConn{
 		ReadWriteCloser: rwc,
@@ -23,8 +23,8 @@ func NewRWCConn(rwc io.ReadWriteCloser) net.Conn {
 	return &c
 }
 
-//LocalAddr is a zero address, as go-socks5 replies with it
-//and so requires a *net.TCPAddr with a valid IP
+// LocalAddr is a zero address, as go-socks5 replies with it
+// and so requires a *net.TCPAddr with a valid IP
 func (c *rwcConn) LocalAddr() net.Addr {
 	return &net.TCPAddr{IP: net.IPv4zero}
 }
@@ -45,11 +45,11 @@ func (c *rwcConn) SetWriteDeadline(t time.Time) error {
 	return nil //no-op
 }
 
-//CloseWrite propagates half-closes to the underlying
-//connection when supported (e.g. ssh.Channel). When the underlying
-//stream cannot half-close, it falls back to a full Close — sacrificing
-//any in-flight reverse traffic — so the peer observes EOF rather than
-//cio.Pipe hanging on a half-close that never happened
+// CloseWrite propagates half-closes to the underlying
+// connection when supported (e.g. ssh.Channel). When the underlying
+// stream cannot half-close, it falls back to a full Close — sacrificing
+// any in-flight reverse traffic — so the peer observes EOF rather than
+// cio.Pipe hanging on a half-close that never happened
 func (c *rwcConn) CloseWrite() error {
 	if cw, ok := c.ReadWriteCloser.(closeWriter); ok {
 		return cw.CloseWrite()

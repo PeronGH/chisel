@@ -89,9 +89,9 @@ func (h *udpHandler) handleWrite(p *udpPacket) error {
 	return nil
 }
 
-//sweepWriteOnly closes and removes write-only connections which have
-//been idle for longer than the read deadline. it runs in the write
-//goroutine (at most once per second) so it cannot race in-flight writes.
+// sweepWriteOnly closes and removes write-only connections which have
+// been idle for longer than the read deadline. it runs in the write
+// goroutine (at most once per second) so it cannot race in-flight writes.
 func (h *udpHandler) sweepWriteOnly() {
 	now := time.Now()
 	if now.Sub(h.lastSweep) < time.Second {
@@ -175,8 +175,8 @@ func (cs *udpConns) closeAll() {
 	cs.Unlock()
 }
 
-//sweepWriteOnly closes and removes write-only connections
-//whose last write is older than the given time
+// sweepWriteOnly closes and removes write-only connections
+// whose last write is older than the given time
 func (cs *udpConns) sweepWriteOnly(olderThan time.Time) {
 	cs.Lock()
 	defer cs.Unlock()

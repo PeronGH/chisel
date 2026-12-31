@@ -11,10 +11,10 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-//mockSSHConn implements ssh.Conn for keepalive tests.
-//When dead, SendRequest blocks until the connection is closed, simulating
-//a dead TCP connection where no RST ever arrives (e.g. after OS sleep/wake).
-//When healthy, SendRequest replies "pong" immediately.
+// mockSSHConn implements ssh.Conn for keepalive tests.
+// When dead, SendRequest blocks until the connection is closed, simulating
+// a dead TCP connection where no RST ever arrives (e.g. after OS sleep/wake).
+// When healthy, SendRequest replies "pong" immediately.
 type mockSSHConn struct {
 	dead      bool
 	closeOnce sync.Once
@@ -59,9 +59,9 @@ func (m *mockSSHConn) ServerVersion() []byte { return nil }
 func (m *mockSSHConn) RemoteAddr() net.Addr  { return &net.TCPAddr{} }
 func (m *mockSSHConn) LocalAddr() net.Addr   { return &net.TCPAddr{} }
 
-//TestKeepAliveLoopTimeout verifies that keepAliveLoop closes the
-//connection when a ping receives no reply within the ping timeout
-//(the silently-dead connection scenario).
+// TestKeepAliveLoopTimeout verifies that keepAliveLoop closes the
+// connection when a ping receives no reply within the ping timeout
+// (the silently-dead connection scenario).
 func TestKeepAliveLoopTimeout(t *testing.T) {
 	conn := newMockSSHConn(true)
 	tun := New(Config{
@@ -77,8 +77,8 @@ func TestKeepAliveLoopTimeout(t *testing.T) {
 	}
 }
 
-//TestKeepAliveLoopHealthy verifies that keepAliveLoop keeps pinging a
-//responsive connection without closing it.
+// TestKeepAliveLoopHealthy verifies that keepAliveLoop keeps pinging a
+// responsive connection without closing it.
 func TestKeepAliveLoopHealthy(t *testing.T) {
 	conn := newMockSSHConn(false)
 	tun := New(Config{
